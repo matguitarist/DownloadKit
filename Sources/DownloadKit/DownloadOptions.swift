@@ -118,7 +118,9 @@ public struct DownloadOptions: Sendable {
     public var prefersSuggestedFilename: Bool
     public var retry: RetryPolicy
     /// Keeps the partial file when a download fails or is cancelled, so the next download of the same
-    /// destination picks up from it. The SHA-256 check (when given) still guards the whole file.
+    /// destination picks up from it, even on a later launch: the file's ETag (or Last-Modified) is kept on the part
+    /// file and sent as If-Range, so a server whose file changed sends it whole and the download starts over. The
+    /// SHA-256 check (when given) still guards the whole file.
     public var keepsPartialFile: Bool
     /// Seconds a request may wait for bytes before it counts as timed out; nil keeps the session's.
     public var timeout: TimeInterval?

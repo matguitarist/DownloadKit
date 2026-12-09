@@ -1,5 +1,12 @@
 # Fix log
 
+## 2026-12-09 A part file kept from an earlier launch could splice two versions
+
+Symptom: with `keepsPartialFile`, the next launch asked for "Range: bytes=4096-" with no If-Range; a server whose file had changed sent the new file's tail after the old file's head.
+Cause: the ETag or Last-Modified for If-Range lived only in a local variable of one `Download.fetch` call, so it was gone by the next launch.
+Fix: `Sink` records the validator on the part file as an extended attribute (com.matguitarist.DownloadKit.validator) when a 200 starts it, reads it back when it opens a kept part file, and clears it when the file starts over or is finished.
+Rule: whatever a resume needs to know about bytes on disk is stored with those bytes, not in memory, when the bytes can outlive the process.
+
 ## 2026-12-09 A resumed download could splice compressed and plain bytes
 
 Symptom: none seen yet; a server or proxy that gzips a file it serves would make a resume's Range count compressed bytes while the part file holds uncompressed ones.

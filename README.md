@@ -87,7 +87,8 @@ options.usesSystemUserAgent = true                // send URLSession's own ("<Ap
 options.prefersSuggestedFilename = true           // into: name from Content-Disposition, else the redirected URL
 options.headers = ["apikey": key]                 // Authorization is dropped when a redirect leaves the host
 options.retry = .patient                          // .standard (4 tries), .patient (9, up to 30 s apart), .none
-options.keepsPartialFile = true                   // a stopped download picks up from its part file next time
+options.keepsPartialFile = true                   // a stopped download picks up from its part file next time,
+                                                  // with If-Range: a file changed on the server starts over
 options.timeout = 60
 options.session = mySession                       // tests pass one with a URLProtocol stub
 ```

@@ -8,6 +8,12 @@ final class Sink: @unchecked Sendable {
     private let handle: FileHandle
     private(set) var hasher: SHA256?
     private(set) var written: Int64
+    /// What tells the file these bytes came from (a strong ETag, else Last-Modified), for If-Range on resume. Kept on
+    /// the file as an extended attribute, so a part file kept by `keepsPartialFile` resumes on a later launch only
+    /// if the server still has the same file.
+    private(set) var validator: String?
+
+    static let validatorAttribute = "com.matguitarist.DownloadKit.validator"
 
     /// Opens `file` (made when missing) at its end. With `hashing`, the bytes already there are hashed first.
     init(file: URL, hashing: Bool) throws {
@@ -23,6 +29,28 @@ final class Sink: @unchecked Sendable {
             self.hasher = hasher
         }
         written = Int64(try handle.seekToEnd())
+        if hashing, written > 0 { validator = Self.readValidator(handle.fileDescriptor) }
+    }
+
+    /// Records `value` as the validator of the bytes in the file (nil forgets it).
+    func setValidator(_ value: String?) {
+        validator = value
+        let fd = handle.fileDescriptor
+        if let value {
+            let bytes = Array(value.utf8)
+            // A volume without extended attributes resumes without If-Range, as before; the hash still guards.
+            _ = fsetxattr(fd, Self.validatorAttribute, bytes, bytes.count, 0, 0)
+        } else {
+            _ = fremovexattr(fd, Self.validatorAttribute, 0)
+        }
+    }
+
+    private static func readValidator(_ fd: Int32) -> String? {
+        let size = fgetxattr(fd, validatorAttribute, nil, 0, 0, 0)
+        guard size > 0, size <= 4096 else { return nil }
+        var bytes = [UInt8](repeating: 0, count: size)
+        guard fgetxattr(fd, validatorAttribute, &bytes, size, 0, 0) == size else { return nil }
+        return String(bytes: bytes, encoding: .utf8)
     }
 
     func write(_ data: Data) throws {
@@ -36,6 +64,7 @@ final class Sink: @unchecked Sendable {
         try handle.truncate(atOffset: 0)
         written = 0
         if hasher != nil { hasher = SHA256() }
+        if validator != nil { setValidator(nil) }
     }
 
     func digest() -> String? { hasher.map { SHA256Hex.string($0.finalize()) } }
@@ -170,6 +199,8 @@ final class Transfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
                 throw Restart()
             case .whole where (200..<300).contains(http.statusCode) && http.statusCode != 206:
                 if sink.written > 0 { try sink.reset() }
+                // Recorded before any byte, so a part file kept after a crash knows which file it holds.
+                sink.setValidator(Download.strongValidator(http))
                 total = length
             case .whole:
                 throw HTTPStatus.error(http, url: url)

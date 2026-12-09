@@ -110,15 +110,14 @@ public enum Download {
         if !options.keepsPartialFile { try? fileManager.removeItem(at: part) }
         let reporter = progress.map(Reporter.init)
         let sink = try Sink(file: part, hashing: true)
-        var validator: String?
         let response: HTTPURLResponse
         do {
             response = try await Retrying.run(options.retry) {
                 do {
-                    return try await attempt(url, sink: sink, validator: &validator, options: options, reporter: reporter)
+                    return try await attempt(url, sink: sink, options: options, reporter: reporter)
                 } catch is Transfer.Restart {
                     try sink.reset()
-                    return try await attempt(url, sink: sink, validator: &validator, options: options, reporter: reporter)
+                    return try await attempt(url, sink: sink, options: options, reporter: reporter)
                 }
             }
         } catch {
@@ -127,6 +126,7 @@ public enum Download {
             throw error
         }
         let actual = sink.digest() ?? ""
+        sink.setValidator(nil)
         sink.close()
         if let expected, actual != expected {
             try? fileManager.removeItem(at: part)
@@ -135,22 +135,18 @@ public enum Download {
         return response
     }
 
-    private static func attempt(_ url: URL, sink: Sink, validator: inout String?, options: DownloadOptions,
+    private static func attempt(_ url: URL, sink: Sink, options: DownloadOptions,
                                 reporter: Reporter?) async throws -> HTTPURLResponse {
         var request = options.fileRequest(url)
         let resumingAt: Int64? = sink.written > 0 ? sink.written : nil
         if let resumingAt {
             request.setValue("bytes=\(resumingAt)-", forHTTPHeaderField: "Range")
-            // Only the same file continues; a changed one comes back whole.
-            if let validator { request.setValue(validator, forHTTPHeaderField: "If-Range") }
+            // Only the same file continues; a changed one comes back whole (200) and starts over. The validator is
+            // the one recorded on the part file, so this holds for a part file kept from an earlier launch too.
+            if let validator = sink.validator { request.setValue(validator, forHTTPHeaderField: "If-Range") }
         }
         let transfer = Transfer(sink: sink, mode: .whole(resumingAt: resumingAt), reporter: reporter)
-        do {
-            try await transfer.run(request, session: options.session)
-        } catch {
-            if validator == nil, let response = transfer.response { validator = strongValidator(response) }
-            throw error
-        }
+        try await transfer.run(request, session: options.session)
         guard let response = transfer.response else { throw DownloadError.badResponse(url) }
         return response
     }

@@ -184,6 +184,47 @@ private func parts(in folder: URL) -> [String] {
     #expect(parts(in: folder).isEmpty)
 }
 
+@Test func aKeptPartialFileOfAChangedFileStartsOverNextLaunch() async throws {
+    let old = Samples.bytes(60_000)
+    let new = Data(Samples.bytes(70_000).reversed())
+    let folder = Samples.folder()
+    let destination = folder.appending(path: "x.zip")
+
+    // First launch: version 1 starts, then the app quits.
+    var (_, first) = Stub.server { _, _ in Stub.Reply(headers: ["ETag": "\"v1\""], body: old, hangs: true) }
+    first.keepsPartialFile = true
+    let started = AsyncStream.makeStream(of: Void.self)
+    let task = Task {
+        try await Download.file(Samples.url, to: destination, options: first) { progress in
+            if progress.received > 0 { started.continuation.yield() }
+        }
+    }
+    for await _ in started.stream { break }
+    task.cancel()
+    _ = try? await task.value
+    #expect(parts(in: folder) == [".x.zip.part"])
+
+    // Next launch, a new session: the server now has version 2 and honors If-Range like a real one.
+    var (id, second) = Stub.server { request, _ in
+        let range = request.value(forHTTPHeaderField: "Range")
+        let ifRange = request.value(forHTTPHeaderField: "If-Range")
+        if let range, ifRange == nil || ifRange == "\"v2\"", let match = range.wholeMatch(of: /bytes=(\d+)-/), let first = Int(match.1) {
+            return Stub.Reply(status: 206, headers: ["ETag": "\"v2\"", "Content-Range": "bytes \(first)-\(new.count - 1)/\(new.count)"],
+                              body: new.subdata(in: first..<new.count))
+        }
+        return Stub.Reply(headers: ["ETag": "\"v2\""], body: new)
+    }
+    second.keepsPartialFile = true
+    try await Download.file(Samples.url, to: destination, options: second)
+    #expect(try Data(contentsOf: destination) == new)
+    let request = try #require(Stub.requests(id).first)
+    #expect(request.value(forHTTPHeaderField: "Range") == "bytes=4096-")
+    #expect(request.value(forHTTPHeaderField: "If-Range") == "\"v1\"")
+    #expect(parts(in: folder).isEmpty)
+    // The finished file carries no bookkeeping.
+    #expect(getxattr(destination.path(percentEncoded: false), Sink.validatorAttribute, nil, 0, 0, 0) == -1)
+}
+
 @Test func aCancelledTaskNeverStarts() async throws {
     let (id, options) = Stub.server(Stub.serving(Samples.bytes(100)))
     let task = Task {
