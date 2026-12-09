@@ -14,6 +14,7 @@ Shared rules for how every project is laid out and named:
   - `Download`: `file(_:to:)`, `file(_:into:)`, `range`, `data`, `stamp`, `temporaryFolder`.
   - `DownloadOptions`, `RetryPolicy`, `DownloadProgress`, `DownloadError`.
   - `Transfer.swift`: the data task delegate that streams into the part file, redirects, retries. Internal.
+  - `Blocking`: a queue of its own for blocking file reads, bridged to async with cancellation. Internal.
   - `SHA256Hex`: hashes of bytes and files, normalizing, finding a file in a checksums file (a bare hash only
     from "<name>.sha256" when the checksums file's name is given).
   - `GitHubRelease`: `latest`, `release(tag:)`, `latest(at:)` (Gitea and Forgejo too), `all`, `checksum(for:)`.
@@ -24,7 +25,9 @@ Shared rules for how every project is laid out and named:
 ## Rules
 
 - Everything is safe from any thread and does no I/O on the main thread by itself: the async functions run off it.
-  `SHA256Hex.ofFile` is synchronous; callers keep it off the main thread.
+  `SHA256Hex.ofFile` is synchronous; callers keep it off the main thread. Inside the kit, a blocking read of a file
+  already on disk (the hash of a destination or of a kept part file) goes through `Blocking.run`, never on the
+  cooperative pool.
 - Never read a whole download into memory: bytes go to the part file chunk by chunk, hashed on the way.
 - The destination only appears when every byte is in and the hash matches; a mismatch keeps nothing.
 - What a resume needs to know about bytes on disk is kept on that file as an extended attribute

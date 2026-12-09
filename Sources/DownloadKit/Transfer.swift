@@ -20,8 +20,15 @@ final class Sink: @unchecked Sendable {
 
     static let validatorAttribute = "com.matguitarist.DownloadKit.validator"
 
+    /// Opens `file` (made when missing) at its end, on `Blocking`'s queue: with `hashing`, the bytes already there
+    /// are hashed first, and a kept part file can be big.
+    static func open(_ file: URL, hashing: Bool) async throws -> Sink {
+        try await Blocking.run { isCancelled in try Sink(file: file, hashing: hashing, isCancelled: isCancelled) }
+    }
+
     /// Opens `file` (made when missing) at its end. With `hashing`, the bytes already there are hashed first.
-    init(file: URL, hashing: Bool) throws {
+    /// Blocks while it reads: async code calls `open`.
+    init(file: URL, hashing: Bool, isCancelled: () -> Bool = { Task.isCancelled }) throws {
         if !FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) {
             guard FileManager.default.createFile(atPath: file.path(percentEncoded: false), contents: nil) else {
                 throw CocoaError(.fileWriteUnknown, userInfo: [NSURLErrorKey: file])
@@ -30,7 +37,12 @@ final class Sink: @unchecked Sendable {
         handle = try FileHandle(forUpdating: file)
         if hashing {
             var hasher = SHA256()
-            try SHA256Hex.update(&hasher, reading: handle)
+            do {
+                try SHA256Hex.update(&hasher, reading: handle, isCancelled: isCancelled)
+            } catch {
+                try? handle.close()
+                throw error
+            }
             self.hasher = hasher
         }
         written = Int64(try handle.seekToEnd())

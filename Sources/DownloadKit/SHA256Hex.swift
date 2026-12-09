@@ -25,18 +25,28 @@ public enum SHA256Hex {
     /// The hash of a file, read 1 MB at a time so a big file never sits in memory. `progress` gets the
     /// bytes read so far. Stops with `CancellationError` when the task is cancelled. Call it off the main thread.
     public static func ofFile(_ url: URL, progress: ((Int64) -> Void)? = nil) throws -> String {
+        try ofFile(url, progress: progress, isCancelled: { Task.isCancelled })
+    }
+
+    static func ofFile(_ url: URL, progress: ((Int64) -> Void)? = nil, isCancelled: () -> Bool) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hasher = SHA256()
-        try update(&hasher, reading: handle, progress: progress)
+        try update(&hasher, reading: handle, progress: progress, isCancelled: isCancelled)
         return string(hasher.finalize())
     }
 
-    /// Feeds the rest of `handle` to `hasher`.
-    static func update(_ hasher: inout SHA256, reading handle: FileHandle, progress: ((Int64) -> Void)? = nil) throws {
+    /// The hash of a file, read on a queue of its own (`Blocking`) so the async caller's thread stays free.
+    static func ofFileOffPool(_ url: URL) async throws -> String {
+        try await Blocking.run { isCancelled in try ofFile(url, isCancelled: isCancelled) }
+    }
+
+    /// Feeds the rest of `handle` to `hasher`. Stops with `CancellationError` once `isCancelled` says so.
+    static func update(_ hasher: inout SHA256, reading handle: FileHandle, progress: ((Int64) -> Void)? = nil,
+                       isCancelled: () -> Bool = { Task.isCancelled }) throws {
         var read: Int64 = 0
         while let data = try handle.read(upToCount: chunk), !data.isEmpty {
-            try Task.checkCancellation()
+            if isCancelled() { throw CancellationError() }
             hasher.update(data: data)
             read += Int64(data.count)
             progress?(read)

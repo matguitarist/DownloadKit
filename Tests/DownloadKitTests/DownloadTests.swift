@@ -235,6 +235,33 @@ private func parts(in folder: URL) -> [String] {
     #expect(Stub.requests(id).count <= 1)
 }
 
+@Test func aCancelledTaskLeavesAFileAlreadyThereAlone() async throws {
+    let body = Samples.bytes(3_500_000)
+    let (id, options) = Stub.server(Stub.serving(body))
+    let destination = Samples.folder().appending(path: "big.zip")
+    try body.write(to: destination)
+    let task = Task {
+        withUnsafeCurrentTask { $0?.cancel() }
+        return try await Download.file(Samples.url, to: destination, sha256: SHA256Hex.of(body), options: options)
+    }
+    await #expect(throws: CancellationError.self) { try await task.value }
+    #expect(Stub.requests(id).isEmpty)
+    #expect(try Data(contentsOf: destination) == body)
+}
+
+@Test func aBigKeptPartialFileIsHashedWholeBeforeItResumes() async throws {
+    let body = Samples.bytes(3_000_000)
+    let (id, options) = Stub.server(Stub.serving(body))
+    var keeping = options
+    keeping.keepsPartialFile = true
+    let folder = Samples.folder()
+    let destination = folder.appending(path: "x.zip")
+    try body.prefix(2_500_000).write(to: folder.appending(path: ".x.zip.part"))
+    try await Download.file(Samples.url, to: destination, sha256: SHA256Hex.of(body), options: keeping)
+    #expect(try Data(contentsOf: destination) == body)
+    #expect(Stub.requests(id).first?.value(forHTTPHeaderField: "Range") == "bytes=2500000-")
+}
+
 @Test func intoAFolderKeepsTheServersName() async throws {
     let body = Samples.bytes(3000)
     let (_, options) = Stub.server { _, _ in

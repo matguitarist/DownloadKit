@@ -19,7 +19,7 @@ public enum Download {
         let expected = try sha256.map(expectedHash)
         let fileManager = FileManager.default
         if let expected, fileManager.fileExists(atPath: destination.path(percentEncoded: false)),
-           (try? SHA256Hex.ofFile(destination)) == expected {
+           try await hashIfReadable(destination) == expected {
             let size = fileSize(destination)
             progress?(DownloadProgress(received: size, total: size))
             return destination
@@ -66,7 +66,7 @@ public enum Download {
     public static func range(_ url: URL, offset: Int64, length: Int64, appendingTo file: URL, options: DownloadOptions = DownloadOptions(),
                              progress: (@Sendable (DownloadProgress) -> Void)? = nil) async throws {
         let reporter = progress.map(Reporter.init)
-        let sink = try Sink(file: file, hashing: false)
+        let sink = try await Sink.open(file, hashing: false)
         defer { sink.close() }
         sink.base = rangeBase(of: sink, url: url, offset: offset, length: length)
         reporter?.report(sink.received, length, force: true)
@@ -142,7 +142,7 @@ public enum Download {
         let fileManager = FileManager.default
         if !options.keepsPartialFile { try? fileManager.removeItem(at: part) }
         let reporter = progress.map(Reporter.init)
-        let sink = try Sink(file: part, hashing: true)
+        let sink = try await Sink.open(part, hashing: true)
         let response: HTTPURLResponse
         do {
             response = try await Retrying.run(options.retry) {
@@ -201,6 +201,17 @@ public enum Download {
     static func strongValidator(_ response: HTTPURLResponse) -> String? {
         if let etag = response.value(forHTTPHeaderField: "ETag"), !etag.hasPrefix("W/") { return etag }
         return response.value(forHTTPHeaderField: "Last-Modified")
+    }
+
+    /// The hash of a file already there, off the cooperative pool; nil when it can't be read. Cancellation throws.
+    static func hashIfReadable(_ url: URL) async throws -> String? {
+        do {
+            return try await SHA256Hex.ofFileOffPool(url)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return nil
+        }
     }
 
     static func expectedHash(_ text: String) throws -> String {
