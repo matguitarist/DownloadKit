@@ -69,7 +69,7 @@ public enum Download {
         guard sink.written < length else { return }
         try await Retrying.run(options.retry) {
             guard sink.written < length else { return }
-            var request = options.request(url)
+            var request = options.fileRequest(url)
             let start = offset + sink.written
             request.setValue("bytes=\(start)-\(offset + length - 1)", forHTTPHeaderField: "Range")
             try await Transfer(sink: sink, mode: .range(start: start, length: length), reporter: reporter).run(request, session: options.session)
@@ -137,7 +137,7 @@ public enum Download {
 
     private static func attempt(_ url: URL, sink: Sink, validator: inout String?, options: DownloadOptions,
                                 reporter: Reporter?) async throws -> HTTPURLResponse {
-        var request = options.request(url)
+        var request = options.fileRequest(url)
         let resumingAt: Int64? = sink.written > 0 ? sink.written : nil
         if let resumingAt {
             request.setValue("bytes=\(resumingAt)-", forHTTPHeaderField: "Range")

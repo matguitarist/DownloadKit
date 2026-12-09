@@ -248,6 +248,18 @@ private func parts(in folder: URL) -> [String] {
     #expect(await Download.stamp(of: Samples.url, options: missing) == nil)
 }
 
+@Test func fileDownloadsAskForUncompressedBytesSoOffsetsMatch() async throws {
+    let body = Samples.bytes(30_000)
+    var (id, options) = Stub.server(Stub.serving(body, dropFirstAfter: 8192))
+    options.headers["Accept-Encoding"] = "gzip, br"
+    try await Download.file(Samples.url, to: Samples.folder().appending(path: "x"), options: options)
+    try await Download.range(Samples.url, offset: 0, length: 100, appendingTo: Samples.folder().appending(path: "y"), options: options)
+    let encodings = Stub.requests(id).map { $0.value(forHTTPHeaderField: "Accept-Encoding") }
+    #expect(encodings == ["identity", "identity", "identity"])
+    _ = try await Download.data(from: Samples.url, options: options)
+    #expect(Stub.requests(id).last?.value(forHTTPHeaderField: "Accept-Encoding") == "gzip, br")
+}
+
 // MARK: Ranges
 
 @Test func aRangeIsAppendedAndResumed() async throws {

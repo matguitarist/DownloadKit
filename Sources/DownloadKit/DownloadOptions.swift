@@ -155,4 +155,12 @@ public struct DownloadOptions: Sendable {
         }
         return request
     }
+
+    /// A request for file bytes: Accept-Encoding is "identity" whatever `headers` say, so the bytes on disk are the
+    /// file's own and a Range offset (resume, byte range) means the same byte the server counts.
+    func fileRequest(_ url: URL) -> URLRequest {
+        var request = request(url)
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        return request
+    }
 }

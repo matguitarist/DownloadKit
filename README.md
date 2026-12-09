@@ -101,6 +101,9 @@ try await Download.range(zipURL, offset: 1000, length: 20_000, appendingTo: pack
 
 The server must answer with ranges (206). Range is carried across redirects.
 
+File downloads and ranges send `Accept-Encoding: identity` (whatever `options.headers` say), so the bytes on disk are
+the file's own and a resume's offset is the server's.
+
 ### Small things
 
 ```swift
