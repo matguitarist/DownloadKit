@@ -328,6 +328,29 @@ private func parts(in folder: URL) -> [String] {
     #expect(Stub.requests(id).count == 1)
 }
 
+@Test func aSecondRangeIsAppendedAfterTheFirst() async throws {
+    let body = Samples.bytes(80_000)
+    let serve = Stub.serving(body)
+    let (id, options) = Stub.server { request, index in
+        var reply = serve(request, index)
+        if index == 1 { reply.dropAfter = 2048 }    // the second range drops once
+        return reply
+    }
+    let file = Samples.folder().appending(path: "two.packed")
+    try await Download.range(Samples.url, offset: 1000, length: 3000, appendingTo: file, options: options)
+    let reports = Samples.Reports()
+    try await Download.range(Samples.url, offset: 50_000, length: 5000, appendingTo: file, options: options) { reports.add($0) }
+    #expect(try Data(contentsOf: file) == body.subdata(in: 1000..<4000) + body.subdata(in: 50_000..<55_000))
+    let ranges = Stub.requests(id).map { $0.value(forHTTPHeaderField: "Range") }
+    #expect(ranges == ["bytes=1000-3999", "bytes=50000-54999", "bytes=52048-54999"])
+    #expect(reports.all.first == DownloadProgress(received: 0, total: 5000))
+    #expect(reports.all.last == DownloadProgress(received: 5000, total: 5000))
+
+    // Asking for the second range again finds it complete.
+    try await Download.range(Samples.url, offset: 50_000, length: 5000, appendingTo: file, options: options)
+    #expect(Stub.requests(id).count == 3)
+}
+
 @Test func aRangeNeedsAServerThatSendsRanges() async throws {
     let url = Samples.url
     let (_, options) = Stub.server(Stub.serving(Samples.bytes(1000), ranges: false))

@@ -12,6 +12,11 @@ final class Sink: @unchecked Sendable {
     /// the file as an extended attribute, so a part file kept by `keepsPartialFile` resumes on a later launch only
     /// if the server still has the same file.
     private(set) var validator: String?
+    /// The file's size before this download's first byte: bytes before it belong to something else (an earlier
+    /// range appended to the same file). Zero for a whole file.
+    var base: Int64 = 0
+    /// This download's bytes in the file.
+    var received: Int64 { written - base }
 
     static let validatorAttribute = "com.matguitarist.DownloadKit.validator"
 
@@ -29,28 +34,35 @@ final class Sink: @unchecked Sendable {
             self.hasher = hasher
         }
         written = Int64(try handle.seekToEnd())
-        if hashing, written > 0 { validator = Self.readValidator(handle.fileDescriptor) }
+        if hashing, written > 0 { validator = attribute(Self.validatorAttribute) }
     }
 
     /// Records `value` as the validator of the bytes in the file (nil forgets it).
     func setValidator(_ value: String?) {
         validator = value
+        // A volume without extended attributes resumes without If-Range, as before; the hash still guards.
+        setAttribute(Self.validatorAttribute, value)
+    }
+
+    /// An extended attribute of the file, as text.
+    func attribute(_ name: String) -> String? {
+        let fd = handle.fileDescriptor
+        let size = fgetxattr(fd, name, nil, 0, 0, 0)
+        guard size > 0, size <= 4096 else { return nil }
+        var bytes = [UInt8](repeating: 0, count: size)
+        guard fgetxattr(fd, name, &bytes, size, 0, 0) == size else { return nil }
+        return String(bytes: bytes, encoding: .utf8)
+    }
+
+    /// Sets or, with nil, removes an extended attribute of the file. Best effort.
+    func setAttribute(_ name: String, _ value: String?) {
         let fd = handle.fileDescriptor
         if let value {
             let bytes = Array(value.utf8)
-            // A volume without extended attributes resumes without If-Range, as before; the hash still guards.
-            _ = fsetxattr(fd, Self.validatorAttribute, bytes, bytes.count, 0, 0)
+            _ = fsetxattr(fd, name, bytes, bytes.count, 0, 0)
         } else {
-            _ = fremovexattr(fd, Self.validatorAttribute, 0)
+            _ = fremovexattr(fd, name, 0)
         }
-    }
-
-    private static func readValidator(_ fd: Int32) -> String? {
-        let size = fgetxattr(fd, validatorAttribute, nil, 0, 0, 0)
-        guard size > 0, size <= 4096 else { return nil }
-        var bytes = [UInt8](repeating: 0, count: size)
-        guard fgetxattr(fd, validatorAttribute, &bytes, size, 0, 0) == size else { return nil }
-        return String(bytes: bytes, encoding: .utf8)
     }
 
     func write(_ data: Data) throws {
@@ -211,7 +223,7 @@ final class Transfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
                 if let range = ContentRange(http), range.first != start { throw DownloadError.badResponse(url) }
                 total = length
             }
-            reporter?.report(sink.written, total, force: true)
+            reporter?.report(sink.received, total, force: true)
             completionHandler(.allow)
         } catch {
             failure = error
@@ -223,7 +235,7 @@ final class Transfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         guard failure == nil else { return }
         do {
             try sink.write(data)
-            reporter?.report(sink.written, total)
+            reporter?.report(sink.received, total)
         } catch {
             failure = error
             dataTask.cancel()
@@ -242,11 +254,11 @@ final class Transfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             continuation?.resume(throwing: failure)
         } else if let error {
             continuation?.resume(throwing: error)
-        } else if let total, sink.written < total {
+        } else if let total, sink.received < total {
             // The connection closed early without saying so: try again from here.
             continuation?.resume(throwing: URLError(.networkConnectionLost))
         } else {
-            reporter?.report(sink.written, total ?? sink.written, force: true)
+            reporter?.report(sink.received, total ?? sink.received, force: true)
             continuation?.resume()
         }
     }

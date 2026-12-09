@@ -1,5 +1,12 @@
 # Fix log
 
+## 2026-12-09 A second byte range into the same file asked for nothing
+
+Symptom: appending a 5000-byte range to a file that already held a 3000-byte one returned at once with no request, or asked for the wrong bytes ("bytes=53000-…"), and reported progress past the total.
+Cause: `Download.range` took every byte in the file as this range's: `Sink.written` was compared with `length` and added to `offset` (and `Transfer` checked an early close against it).
+Fix: `Download.rangeBase` records the range and its starting size on the file (extended attribute com.matguitarist.DownloadKit.range); `Sink.base` and `Sink.received` count only this range's bytes, in `Download.range` and `Transfer`.
+Rule: code that appends to a file counts from the size it found when it started, never from the file's size.
+
 ## 2026-12-09 An internal Restart error could reach an app
 
 Symptom: none seen; if a server refused to continue a download twice in a row, `Download.file` would throw `Transfer.Restart`, an internal type no app can name or word.

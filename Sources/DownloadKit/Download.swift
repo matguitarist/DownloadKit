@@ -56,8 +56,11 @@ public enum Download {
         return folder
     }
 
-    /// Downloads `length` bytes of `url` from `offset` and appends them to `file` (made when missing). Bytes
-    /// already in `file` count: a stopped download picks up after them, and a complete one asks for nothing.
+    /// Downloads `length` bytes of `url` from `offset` and appends them to `file` (made when missing). A stopped
+    /// range picks up where it stopped, and a complete one asks for nothing, even after a relaunch: each call records
+    /// the range and where it starts on the file (an extended attribute). A different range appends after the
+    /// bytes already there, so several ranges can go into one file. Bytes in a file with no record count as this
+    /// range's.
     /// The server must send ranges (206); one that sends the whole file throws `DownloadError.rangesNotSupported`.
     /// `progress` gets the range's bytes on disk. Nothing is hashed: check what the bytes make, after.
     public static func range(_ url: URL, offset: Int64, length: Int64, appendingTo file: URL, options: DownloadOptions = DownloadOptions(),
@@ -65,15 +68,42 @@ public enum Download {
         let reporter = progress.map(Reporter.init)
         let sink = try Sink(file: file, hashing: false)
         defer { sink.close() }
-        reporter?.report(sink.written, length, force: true)
-        guard sink.written < length else { return }
+        sink.base = rangeBase(of: sink, url: url, offset: offset, length: length)
+        reporter?.report(sink.received, length, force: true)
+        guard sink.received < length else { return }
         try await Retrying.run(options.retry) {
-            guard sink.written < length else { return }
+            guard sink.received < length else { return }
             var request = options.fileRequest(url)
-            let start = offset + sink.written
+            let start = offset + sink.received
             request.setValue("bytes=\(start)-\(offset + length - 1)", forHTTPHeaderField: "Range")
             try await Transfer(sink: sink, mode: .range(start: start, length: length), reporter: reporter).run(request, session: options.session)
         }
+    }
+
+    static let rangeAttribute = "com.matguitarist.DownloadKit.range"
+
+    /// Where this range's bytes start in `sink`'s file, recorded on the file ("<offset> <length> <base> <url hash>")
+    /// so a call after a stop or a relaunch finds them. The same range again resumes from its recorded start; any
+    /// other range starts at the file's end, after what earlier ranges wrote. A file no range was recorded on
+    /// counts all its bytes as this range's, like a part file from before the record.
+    static func rangeBase(of sink: Sink, url: URL, offset: Int64, length: Int64) -> Int64 {
+        let key = "\(offset) \(length)"
+        let urlHash = String(SHA256Hex.of(Data(url.absoluteString.utf8)).prefix(16))
+        let record = sink.attribute(rangeAttribute)
+        let base: Int64
+        if let record {
+            let fields = record.split(separator: " ")
+            if fields.count == 4, "\(fields[0]) \(fields[1])" == key, fields[3] == urlHash, let recorded = Int64(fields[2]),
+               recorded <= sink.written {
+                base = recorded
+            } else {
+                base = sink.written
+            }
+        } else {
+            base = 0
+        }
+        sink.setAttribute(rangeAttribute, "\(key) \(base) \(urlHash)")
+        return base
     }
 
     /// The body of `url`, for small things: an API answer, a checksums file. Retried like a download.

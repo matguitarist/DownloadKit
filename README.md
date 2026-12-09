@@ -96,7 +96,8 @@ options.session = mySession                       // tests pass one with a URLPr
 ### A byte range
 
 ```swift
-// Appends bytes 1000..<21000 of the zip to the file; bytes already there count, so a pause resumes.
+// Appends bytes 1000..<21000 of the zip to the file; a pause resumes, even after a relaunch, and another range
+// appends after it, so one file can hold several.
 try await Download.range(zipURL, offset: 1000, length: 20_000, appendingTo: packed, options: .init(retry: .patient)) { p in … }
 ```
 

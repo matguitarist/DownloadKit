@@ -26,6 +26,9 @@ Shared rules for how every project is laid out and named:
   `SHA256Hex.ofFile` is synchronous; callers keep it off the main thread.
 - Never read a whole download into memory: bytes go to the part file chunk by chunk, hashed on the way.
 - The destination only appears when every byte is in and the hash matches; a mismatch keeps nothing.
+- What a resume needs to know about bytes on disk is kept on that file as an extended attribute
+  (`com.matguitarist.DownloadKit.validator` on a part file, `com.matguitarist.DownloadKit.range` on a range's file),
+  never only in memory. A finished download's file carries none.
 - A token only goes to api.github.com, and Authorization is dropped when a redirect leaves the host.
 - The User-Agent names the app, never a person.
 - Errors are cases an app words itself. `DownloadError.errorDescription` is a plain English fallback (like
