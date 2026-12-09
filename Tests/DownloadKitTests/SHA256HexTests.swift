@@ -46,6 +46,20 @@ import Testing
     #expect(SHA256Hex.find(for: "app.dmg", in: "\(a)  dist/app.dmg\r\n") == a)
     #expect(SHA256Hex.find(for: "My Game.zip", in: "\(a)  My Game.zip") == a)
     // A lone hash in "<name>.sha256".
-    #expect(SHA256Hex.find(for: "bg3se.zip", in: "\(b)\n") == b)
-    #expect(SHA256Hex.find(for: "bg3se.zip", in: "\(b)\n\(c)\n") == nil)
+    #expect(SHA256Hex.find(for: "bg3se.zip", in: "\(b)\n", from: "bg3se.zip.sha256") == b)
+    #expect(SHA256Hex.find(for: "bg3se.zip", in: "\(b)\n", from: "BG3SE.zip.SHA256SUM") == nil)
+    #expect(SHA256Hex.find(for: "bg3se.zip", in: "\(b)\n", from: "bg3se.zip.sha256sum") == b)
+    #expect(SHA256Hex.find(for: "bg3se.zip", in: "\(b)\n", from: "bg3se.zip.sha256.txt") == b)
+    #expect(SHA256Hex.find(for: "bg3se.zip", in: "\(b)\n", from: "https://example.com/v1/bg3se.zip.SHA256") == b)
+    #expect(SHA256Hex.find(for: "bg3se.zip", in: "\(b)\n\(c)\n", from: "bg3se.zip.sha256") == nil)
+}
+
+@Test func aLoneBareHashBelongsOnlyToTheFileItIsNamedFor() {
+    let b = String(repeating: "b", count: 64)
+    // A checksums file that holds one bare hash doesn't say which file it is for: not any name asked.
+    #expect(SHA256Hex.find(for: "game.zip", in: "\(b)\n") == nil)
+    #expect(SHA256Hex.find(for: "game.zip", in: "\(b)\n", from: "SHA256SUMS") == nil)
+    #expect(SHA256Hex.find(for: "game.zip", in: "\(b)\n", from: "other.zip.sha256") == nil)
+    // A named line still counts whatever the checksums file is called.
+    #expect(SHA256Hex.find(for: "game.zip", in: "\(b)  game.zip\n", from: "other.zip.sha256") == b)
 }

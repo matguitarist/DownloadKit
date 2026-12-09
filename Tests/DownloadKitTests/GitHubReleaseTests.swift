@@ -132,6 +132,7 @@ private func releaseJSON(id: Int = 1, tag: String = "v0.4.6", name: String? = "S
         switch request.url?.lastPathComponent {
         case "bg3se.zip.sha256": Stub.Reply(body: Data("\(a)\n".utf8))
         case "SHA256SUMS": Stub.Reply(body: Data("\(b)  game-arm64.zip\n".utf8))
+        case "checksums.txt": Stub.Reply(body: Data("\(b)\n".utf8))
         default: Stub.Reply(status: 404)
         }
     }
@@ -142,6 +143,9 @@ private func releaseJSON(id: Int = 1, tag: String = "v0.4.6", name: String? = "S
     let sums = GitHubRelease(id: 3, tag: "v1", name: "v1", assets: [asset(1, "game-arm64.zip"), asset(2, "game-x64.zip"), asset(3, "SHA256SUMS")])
     #expect(try await sums.checksum(for: sums.assets[0], options: options) == b)
     #expect(try await sums.checksum(for: sums.assets[1], options: options) == nil)
+    // A release-wide checksums.txt holding one bare hash doesn't say whose it is: no asset takes it.
+    let bare = GitHubRelease(id: 4, tag: "v1", name: "v1", assets: [asset(1, "game.zip"), asset(2, "checksums.txt")])
+    #expect(try await bare.checksum(for: bare.assets[0], options: options) == nil)
 }
 
 @Test func theEnvironmentTokenIsReadWhenSet() {

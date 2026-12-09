@@ -1,5 +1,12 @@
 # Fix log
 
+## 2026-12-09 A lone hash in a checksums file was taken for any file
+
+Symptom: `SHA256Hex.find(for: "game.zip", in: text)` returned the hash of a checksums.txt that held one bare hash and no name, whatever name was asked, and `GitHubRelease.checksum(for:)` gave that hash to every asset of a release whose checksums.txt was like that; the download then failed with `checksumMismatch` for a file that was fine.
+Cause: `find` accepted a file of one bare hash as the answer for any `fileName`, without knowing which file the checksums were written for.
+Fix: `SHA256Hex.find(for:in:from:)` takes the checksums file's name and accepts a bare hash only from "<fileName>.sha256", ".sha256sum" or ".sha256.txt"; without it, only a line naming the file counts. `GitHubRelease.checksum(for:)` passes the asset's name.
+Rule: a value that doesn't name what it belongs to (a bare hash, a bare version) is only taken when the container's own name ties it to what was asked.
+
 ## 2026-12-09 A second byte range into the same file asked for nothing
 
 Symptom: appending a 5000-byte range to a file that already held a 3000-byte one returned at once with no request, or asked for the wrong bytes ("bytes=53000-…"), and reported progress past the total.

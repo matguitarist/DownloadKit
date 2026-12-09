@@ -128,7 +128,7 @@ public struct GitHubRelease: Codable, Hashable, Sendable, Identifiable {
         let lists = assets.filter { ["sha256sums", "sha256sums.txt", "sha256sum.txt", "checksums.txt", "checksums.sha256"].contains($0.name.lowercased()) }
         for file in sidecars + lists {
             let text = String(decoding: try await Download.data(from: file.url, options: options), as: UTF8.self)
-            if let hash = SHA256Hex.find(for: asset.name, in: text) { return hash }
+            if let hash = SHA256Hex.find(for: asset.name, in: text, from: file.name) { return hash }
         }
         return nil
     }

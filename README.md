@@ -111,6 +111,8 @@ the file's own and a resume's offset is the server's.
 ```swift
 let sums = String(decoding: try await Download.data(from: checksumsURL), as: UTF8.self)
 let expected = SHA256Hex.find(for: "renpy-8.3.4-sdk.tar.bz2", in: sums)
+// A "<name>.sha256" file may hold the bare hash alone: say the file's name, so it can't count for another file.
+let zipHash = SHA256Hex.find(for: "bg3se.zip", in: sidecar, from: sidecarURL.lastPathComponent)
 
 // A new build behind a fixed link: compare with the stamp saved at install.
 let stamp = await Download.stamp(of: nightlyURL)                   // "<ETag> <Last-Modified>", or nil

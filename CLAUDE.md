@@ -14,7 +14,8 @@ Shared rules for how every project is laid out and named:
   - `Download`: `file(_:to:)`, `file(_:into:)`, `range`, `data`, `stamp`, `temporaryFolder`.
   - `DownloadOptions`, `RetryPolicy`, `DownloadProgress`, `DownloadError`.
   - `Transfer.swift`: the data task delegate that streams into the part file, redirects, retries. Internal.
-  - `SHA256Hex`: hashes of bytes and files, normalizing, finding a file in a checksums file.
+  - `SHA256Hex`: hashes of bytes and files, normalizing, finding a file in a checksums file (a bare hash only
+    from "<name>.sha256" when the checksums file's name is given).
   - `GitHubRelease`: `latest`, `release(tag:)`, `latest(at:)` (Gitea and Forgejo too), `all`, `checksum(for:)`.
   - `ReleaseVersion`: compares tags as semantic versions.
 - `Tests/DownloadKitTests/` Swift Testing. `Stub` is a URLProtocol server keyed by an "X-Stub" header, so tests

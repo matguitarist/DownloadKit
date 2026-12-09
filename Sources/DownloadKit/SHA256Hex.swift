@@ -61,7 +61,11 @@ public enum SHA256Hex {
     /// The SHA-256 for `fileName` in a checksums file. Reads "<hash>  <name>" and "<hash> *<name>" (sha256sum),
     /// "SHA256 (<name>) = <hash>" (BSD), files that mix MD5, SHA-1 and SHA-256 lines (only 64-digit hashes count),
     /// names with a folder in front ("dist/<name>"), and a file that holds only one bare hash (a "<name>.sha256" file).
-    public static func find(for fileName: String, in checksums: String) -> String? {
+    ///
+    /// A bare hash names no file, so it only counts when `checksumsFile`, the checksums file's own name (or its URL's
+    /// last part), says it is `fileName`'s: "<fileName>.sha256", ".sha256sum" or ".sha256.txt", any case for the
+    /// extension. Without `checksumsFile`, or for a list like SHA256SUMS, only a line naming `fileName` counts.
+    public static func find(for fileName: String, in checksums: String, from checksumsFile: String? = nil) -> String? {
         func names(_ candidate: String) -> Bool {
             var name = candidate.trimmingCharacters(in: .whitespaces)
             if name.hasPrefix("*") { name.removeFirst() }
@@ -80,7 +84,16 @@ public enum SHA256Hex {
             let rest = line.dropFirst(parts[0].count)
             if names(String(rest)) || names(String(parts[parts.count - 1])) { return hash }
         }
-        if lines.count == 1, !lines[0].contains(where: \.isWhitespace) { return normalized(lines[0]) }
+        if lines.count == 1, !lines[0].contains(where: \.isWhitespace), let checksumsFile, isSidecar(checksumsFile, of: fileName) {
+            return normalized(lines[0])
+        }
         return nil
+    }
+
+    /// Whether `checksumsFile` is named for `fileName` alone ("<fileName>.sha256", ".sha256sum", ".sha256.txt").
+    static func isSidecar(_ checksumsFile: String, of fileName: String) -> Bool {
+        let name = (checksumsFile as NSString).lastPathComponent
+        guard name.hasPrefix(fileName) else { return false }
+        return [".sha256", ".sha256sum", ".sha256.txt"].contains(name.dropFirst(fileName.count).lowercased())
     }
 }
