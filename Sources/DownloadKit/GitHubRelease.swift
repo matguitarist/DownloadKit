@@ -85,10 +85,11 @@ public struct GitHubRelease: Codable, Hashable, Sendable, Identifiable {
         try await latest(at: url(owner, repo, "releases/latest"), token: token, options: options)
     }
 
-    /// The release with this tag.
+    /// The release with this tag. A tag with "/" or spaces is percent-encoded as one path component.
     public static func release(tag: String, owner: String, repo: String, token: String? = environmentToken,
                                options: DownloadOptions = DownloadOptions()) async throws -> GitHubRelease {
-        try await latest(at: url(owner, repo, "releases/tags/\(tag)"), token: token, options: options)
+        // One path component: a "/" in a tag ("game/v1.0") is sent as %2F, not as another level.
+        try await latest(at: url(owner, repo, "releases/tags").appending(component: tag), token: token, options: options)
     }
 
     /// One release from a full API URL: GitHub's ".../releases/latest", or a Gitea or Forgejo server's

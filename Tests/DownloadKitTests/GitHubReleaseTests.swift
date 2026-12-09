@@ -82,6 +82,13 @@ private func releaseJSON(id: Int = 1, tag: String = "v0.4.6", name: String? = "S
     #expect(requests[1].value(forHTTPHeaderField: "Authorization") == nil)
 }
 
+@Test func aTagWithASlashStaysOneTag() async throws {
+    let (id, options) = Stub.server { _, _ in Stub.Reply(body: Data(releaseJSON().utf8)) }
+    _ = try await GitHubRelease.release(tag: "game/v1.0 rc", owner: "o", repo: "r", token: nil, options: options)
+    let url = try #require(Stub.requests(id).first?.url)
+    #expect(url.absoluteString == "https://api.github.com/repos/o/r/releases/tags/game%2Fv1.0%20rc")
+}
+
 @Test func aRepositoryWithoutReleasesSays404AndBadJSONSaysSo() async throws {
     let (_, missing) = Stub.server { _, _ in Stub.Reply(status: 404) }
     let url = URL(string: "https://api.github.com/repos/o/r/releases/latest")!
