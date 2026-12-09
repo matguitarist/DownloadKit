@@ -113,11 +113,8 @@ public enum Download {
         let response: HTTPURLResponse
         do {
             response = try await Retrying.run(options.retry) {
-                do {
-                    return try await attempt(url, sink: sink, options: options, reporter: reporter)
-                } catch is Transfer.Restart {
-                    try sink.reset()
-                    return try await attempt(url, sink: sink, options: options, reporter: reporter)
+                try await restartingOnce(url, sink: sink) {
+                    try await attempt(url, sink: sink, options: options, reporter: reporter)
                 }
             }
         } catch {
@@ -133,6 +130,22 @@ public enum Download {
             throw DownloadError.checksumMismatch(expected: expected, actual: actual)
         }
         return response
+    }
+
+    /// Runs `body`; when the server can't continue from the part file (`Transfer.Restart`), empties it and runs
+    /// `body` once more from zero. A second Restart is the server's fault and comes out as `.badResponse`, never
+    /// as the internal error.
+    static func restartingOnce<T>(_ url: URL, sink: Sink, _ body: () async throws -> T) async throws -> T {
+        do {
+            return try await body()
+        } catch is Transfer.Restart {
+            try sink.reset()
+            do {
+                return try await body()
+            } catch is Transfer.Restart {
+                throw DownloadError.badResponse(url)
+            }
+        }
     }
 
     private static func attempt(_ url: URL, sink: Sink, options: DownloadOptions,

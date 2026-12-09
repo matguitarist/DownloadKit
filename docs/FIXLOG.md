@@ -1,5 +1,12 @@
 # Fix log
 
+## 2026-12-09 An internal Restart error could reach an app
+
+Symptom: none seen; if a server refused to continue a download twice in a row, `Download.file` would throw `Transfer.Restart`, an internal type no app can name or word.
+Cause: `Download.fetch` caught Restart around the first try only; the try from zero after it let a second one through.
+Fix: `Download.restartingOnce` maps a second Restart to `DownloadError.badResponse(url)`.
+Rule: an internal error used for control flow is caught at the public boundary on every path, and the public function throws only documented errors.
+
 ## 2026-12-09 A part file kept from an earlier launch could splice two versions
 
 Symptom: with `keepsPartialFile`, the next launch asked for "Range: bytes=4096-" with no If-Range; a server whose file had changed sent the new file's tail after the old file's head.

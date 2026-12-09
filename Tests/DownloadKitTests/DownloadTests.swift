@@ -301,6 +301,15 @@ private func parts(in folder: URL) -> [String] {
     #expect(Stub.requests(id).last?.value(forHTTPHeaderField: "Accept-Encoding") == "gzip, br")
 }
 
+@Test func aServerThatCantContinueTwiceThrowsAnErrorAppsKnow() async throws {
+    let url = Samples.url
+    let sink = try Sink(file: Samples.folder().appending(path: "x.part"), hashing: true)
+    defer { sink.close() }
+    await #expect(throws: DownloadError.badResponse(url)) {
+        try await Download.restartingOnce(url, sink: sink) { throw Transfer.Restart() }
+    }
+}
+
 // MARK: Ranges
 
 @Test func aRangeIsAppendedAndResumed() async throws {
