@@ -49,7 +49,11 @@ let archive = try await Download.file(url, to: store.appending(path: "renpy-8.3.
     Task { @MainActor in model.fraction = progress.fraction ?? 0 }    // called from a background queue
 }
 
-// Into a fresh temporary folder under the server's name, so the archive keeps its extension.
+// Into a folder under the server's name, so the archive keeps its extension. With sha256, a file already there under
+// the URL's last part with that hash is kept and nothing is downloaded.
+let mod = try await Download.file(modURL, into: modsFolder, sha256: expected)
+
+// Into a fresh temporary folder.
 let folder = try Download.temporaryFolder(prefix: "starseed")
 let zip = try await Download.file(release.installerURL, into: folder)
 defer { try? FileManager.default.removeItem(at: folder) }

@@ -36,10 +36,22 @@ public enum Download {
     /// part), so an archive keeps its extension. With `options.prefersSuggestedFilename`, URLSession's suggested
     /// name comes first (Content-Disposition, else the redirected URL's last part). Replaces a file of that name.
     /// Returns the file.
+    ///
+    /// With `sha256`, a file in `folder` under the URL's last part with that hash is kept and nothing is downloaded
+    /// (a name only the server gives, from Content-Disposition or a redirect, isn't known without asking, so such a
+    /// file downloads again). A download that doesn't match throws `DownloadError.checksumMismatch`.
     @discardableResult
     public static func file(_ url: URL, into folder: URL, sha256: String? = nil, options: DownloadOptions = DownloadOptions(),
                             progress: (@Sendable (DownloadProgress) -> Void)? = nil) async throws -> URL {
         let expected = try sha256.map(expectedHash)
+        if let expected, let name = urlFileName(url) {
+            let candidate = folder.appending(path: name, directoryHint: .notDirectory)
+            if isRegularFile(candidate), try await hashIfReadable(candidate) == expected {
+                let size = fileSize(candidate)
+                progress?(DownloadProgress(received: size, total: size))
+                return candidate
+            }
+        }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let key = SHA256Hex.of(Data(url.absoluteString.utf8)).prefix(16)
         let part = folder.appending(path: ".download-\(key).part")
@@ -224,10 +236,25 @@ public enum Download {
             ? [response.suggestedFilename, url.lastPathComponent.removingPercentEncoding]
             : [contentDispositionName(response), url.lastPathComponent.removingPercentEncoding, response.suggestedFilename]
         for case let name? in candidates {
-            let clean = (name as NSString).lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !clean.isEmpty, clean != "/", clean != ".", clean != ".." { return clean }
+            if let clean = cleanName(name) { return clean }
         }
         return "download"
+    }
+
+    /// The file name `url` gives by itself (its last part), as `fileName` would clean it; nil when it gives none.
+    static func urlFileName(_ url: URL) -> String? {
+        url.lastPathComponent.removingPercentEncoding.flatMap(cleanName)
+    }
+
+    /// `name`'s last part, trimmed; nil when nothing usable is left.
+    static func cleanName(_ name: String) -> String? {
+        let clean = (name as NSString).lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty || clean == "/" || clean == "." || clean == ".." ? nil : clean
+    }
+
+    static func isRegularFile(_ url: URL) -> Bool {
+        var isFolder: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path(percentEncoded: false), isDirectory: &isFolder) && !isFolder.boolValue
     }
 
     private static func contentDispositionName(_ response: HTTPURLResponse) -> String? {

@@ -278,6 +278,33 @@ private func parts(in folder: URL) -> [String] {
     #expect(parts(in: folder).isEmpty)
 }
 
+@Test func intoAFolderKeepsAFileAlreadyThereWithTheRightHash() async throws {
+    let body = Samples.bytes(2000)
+    let (id, options) = Stub.server(Stub.serving(body))
+    let folder = Samples.folder()
+    let url = URL(string: "https://example.com/files/My%20Mod.7z")!
+    try body.write(to: folder.appending(path: "My Mod.7z"))
+    let reports = Samples.Reports()
+    let file = try await Download.file(url, into: folder, sha256: SHA256Hex.of(body), options: options) { reports.add($0) }
+    #expect(file == folder.appending(path: "My Mod.7z"))
+    #expect(Stub.requests(id).isEmpty)
+    #expect(reports.all == [DownloadProgress(received: 2000, total: 2000)])
+
+    // A stale file under that name, or no hash to check, downloads again.
+    try Data("stale".utf8).write(to: file)
+    try await Download.file(url, into: folder, sha256: SHA256Hex.of(body), options: options)
+    #expect(try Data(contentsOf: file) == body)
+    try await Download.file(url, into: folder, options: options)
+    #expect(Stub.requests(id).count == 2)
+    // A folder under that name is never taken for the file.
+    let (dirID, dirOptions) = Stub.server(Stub.serving(body))
+    let other = Samples.folder()
+    try FileManager.default.createDirectory(at: other.appending(path: "x.zip"), withIntermediateDirectories: true)
+    _ = try? await Download.file(URL(string: "https://example.com/x.zip")!, into: other, sha256: SHA256Hex.of(body), options: dirOptions)
+    #expect(Stub.requests(dirID).count == 1)
+    #expect(parts(in: folder).isEmpty)
+}
+
 @Test func theUserAgentNamesTheAppAndNoPerson() async throws {
     let (id, options) = Stub.server(Stub.serving(Data("ok".utf8)))
     _ = try await Download.data(from: Samples.url, options: options)
