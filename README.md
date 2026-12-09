@@ -115,7 +115,7 @@ let expected = SHA256Hex.find(for: "renpy-8.3.4-sdk.tar.bz2", in: sums)
 let zipHash = SHA256Hex.find(for: "bg3se.zip", in: sidecar, from: sidecarURL.lastPathComponent)
 
 // A new build behind a fixed link: compare with the stamp saved at install.
-let stamp = await Download.stamp(of: nightlyURL)                   // "<ETag> <Last-Modified>", or nil
+let stamp = await Download.stamp(of: nightlyURL)                   // "<ETag> <Last-Modified>", or nil; retried
 ```
 
 ## GitHub releases

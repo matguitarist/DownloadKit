@@ -121,12 +121,15 @@ public enum Download {
     }
 
     /// What identifies the file now at `url`, from a HEAD request: its ETag and Last-Modified, joined by a
-    /// space. Tells a new build behind a fixed link. Nil when the server says neither or can't be reached.
+    /// space. Tells a new build behind a fixed link. Retried like a download (`options.retry`). Nil when the server
+    /// says neither or can't be reached.
     public static func stamp(of url: URL, options: DownloadOptions = DownloadOptions()) async -> String? {
         var request = options.request(url)
         request.httpMethod = "HEAD"
-        guard let (_, response) = try? await options.session.data(for: request, delegate: RedirectGuard()),
-              let http = try? HTTPStatus.check(response, url: url) else { return nil }
+        guard let http = try? await Retrying.run(options.retry, {
+            let (_, response) = try await options.session.data(for: request, delegate: RedirectGuard())
+            return try HTTPStatus.check(response, url: url)
+        }) else { return nil }
         let parts = [http.value(forHTTPHeaderField: "ETag"), http.value(forHTTPHeaderField: "Last-Modified")].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }

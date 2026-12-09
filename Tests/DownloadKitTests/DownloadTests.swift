@@ -289,6 +289,22 @@ private func parts(in folder: URL) -> [String] {
     #expect(await Download.stamp(of: Samples.url, options: missing) == nil)
 }
 
+@Test func aStampRidesOutABusyServerOrAWiFiDrop() async throws {
+    let (id, options) = Stub.server { _, index in
+        switch index {
+        case 0: Stub.Reply(status: 503)
+        case 1: Stub.Reply(fails: .notConnectedToInternet)
+        default: Stub.Reply(headers: ["ETag": "\"abc\""])
+        }
+    }
+    #expect(await Download.stamp(of: Samples.url, options: options) == "\"abc\"")
+    #expect(Stub.requests(id).map(\.httpMethod) == ["HEAD", "HEAD", "HEAD"])
+    // A missing file isn't asked again.
+    let (missingID, missing) = Stub.server { _, _ in Stub.Reply(status: 404) }
+    #expect(await Download.stamp(of: Samples.url, options: missing) == nil)
+    #expect(Stub.requests(missingID).count == 1)
+}
+
 @Test func fileDownloadsAskForUncompressedBytesSoOffsetsMatch() async throws {
     let body = Samples.bytes(30_000)
     var (id, options) = Stub.server(Stub.serving(body, dropFirstAfter: 8192))

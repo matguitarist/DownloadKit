@@ -1,5 +1,12 @@
 # Fix log
 
+## 2026-12-09 A build behind a fixed link looked unknown after a network blip
+
+Symptom: `Download.stamp(of:)` returned nil when the first HEAD request met a 503 or a Wi-Fi drop, so an app comparing stamps saw "can't tell" while every download of the same URL would have ridden it out.
+Cause: `stamp` sent its request straight to the session, outside `Retrying.run`.
+Fix: `stamp` runs its HEAD request through `Retrying.run(options.retry)`, like `data` and the downloads.
+Rule: every request the kit sends goes through `Retrying.run` with the caller's `RetryPolicy`; none talks to the session directly.
+
 ## 2026-12-09 A lone hash in a checksums file was taken for any file
 
 Symptom: `SHA256Hex.find(for: "game.zip", in: text)` returned the hash of a checksums.txt that held one bare hash and no name, whatever name was asked, and `GitHubRelease.checksum(for:)` gave that hash to every asset of a release whose checksums.txt was like that; the download then failed with `checksumMismatch` for a file that was fine.
