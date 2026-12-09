@@ -2,8 +2,8 @@
 
 How my apps download files and look up GitHub releases. It gathers what each app wrote on its own: RenChan's
 runtime download hashed as it streams, Starseed's and Tadpole's downloads that keep the server's file name,
-Hearthside's byte ranges that resume after a drop and survive archive.org's redirects, Attic's ETag stamps for builds
-behind a fixed link, SM Launcher Plus's checked zips and release notes, and the checksums each release publishes.
+byte ranges that resume after a drop and survive archive.org's redirects, Attic's ETag stamps for builds behind a
+fixed link, SM Launcher Plus's checked zips and release notes, and the checksums each release publishes.
 
 - **Download**: a file with progress, streamed to a hidden part file beside the destination and hashed on the way.
   It appears only when every byte is in and the SHA-256 matches. Dropped connections are tried again from where they

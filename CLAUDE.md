@@ -2,7 +2,7 @@
 
 How my apps download files and look up GitHub releases: streamed to disk with progress, retried and resumed after a
 dropped connection, checked against a SHA-256 before the file appears. Written for RenChan, Starseed, Tadpole,
-Hearthside, Attic and SM Launcher Plus, which each had their own copy. A change here reaches every app at its next
+Attic and SM Launcher Plus, which each had their own copy. A change here reaches every app at its next
 package update, so keep the API stable and additive.
 
 Shared rules for how every project is laid out and named:

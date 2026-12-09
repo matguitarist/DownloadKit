@@ -12,7 +12,7 @@ func aNetworkThatComesBackIsTriedAgain(_ code: URLError.Code) async throws {
 }
 
 @Test func aWiFiDropDuringARangeResumesOnceTheNetworkIsBack() async throws {
-    // Hearthside's case: bytes arrive, the Wi-Fi drops, the next tries find no network or no DNS, then it's back.
+    // The Wi-Fi case: bytes arrive, the Wi-Fi drops, the next tries find no network or no DNS, then it's back.
     let body = Samples.bytes(60_000)
     let serve = Stub.serving(body)
     let (id, options) = Stub.server(retry: RetryPolicy(attempts: 5, delay: .zero)) { request, index in
