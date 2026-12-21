@@ -136,21 +136,47 @@ public enum Download {
     /// space. Tells a new build behind a fixed link. Retried like a download (`options.retry`). Nil when the server
     /// says neither or can't be reached.
     public static func stamp(of url: URL, options: DownloadOptions = DownloadOptions()) async -> String? {
-        var request = options.request(url)
-        request.httpMethod = "HEAD"
-        guard let http = try? await Retrying.run(options.retry, {
-            let (_, response) = try await options.session.data(for: request, delegate: RedirectGuard())
-            return try HTTPStatus.check(response, url: url)
-        }) else { return nil }
+        guard let http = await head(of: url, options: options) else { return nil }
         let parts = [http.value(forHTTPHeaderField: "ETag"), http.value(forHTTPHeaderField: "Last-Modified")].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
+    /// The file's size in bytes from a HEAD request, or nil when the server didn't say or can't be reached.
+    /// Retried like a download (`options.retry`).
+    public static func contentLength(of url: URL, options: DownloadOptions = DownloadOptions()) async -> Int64? {
+        guard let http = await head(of: url, options: options) else { return nil }
+        return contentLength(from: http)
+    }
+
+    static func contentLength(from http: HTTPURLResponse) -> Int64? {
+        if let header = http.value(forHTTPHeaderField: "Content-Length")?.trimmingCharacters(in: .whitespaces),
+           let value = Int64(header), value >= 0 {
+            return value
+        }
+        return http.expectedContentLength >= 0 ? http.expectedContentLength : nil
+    }
+
+    /// Sends a HEAD request through `Retrying.run` and `RedirectGuard`; nil when unreachable or non-2xx.
+    static func head(of url: URL, options: DownloadOptions) async -> HTTPURLResponse? {
+        var request = options.fileRequest(url)
+        request.httpMethod = "HEAD"
+        return try? await Retrying.run(options.retry) {
+            let (_, response) = try await options.session.data(for: request, delegate: RedirectGuard())
+            return try HTTPStatus.check(response, url: url)
+        }
+    }
+
     // MARK: Inside
 
-    /// Streams `url` into `part` with retries and resume, then checks the hash. Returns the last response.
+    /// Streams `url` into `part` with retries and resume (or parallel segments when `options.connections > 1`),
+    /// then checks the hash. Returns the last response.
     static func fetch(_ url: URL, into part: URL, expected: String?, options: DownloadOptions,
-                      progress: (@Sendable (DownloadProgress) -> Void)?) async throws -> HTTPURLResponse {
+                      progress: (@Sendable (DownloadProgress) -> Void)?,
+                      segmentedThreshold: Int64 = Segmented.defaultThreshold) async throws -> HTTPURLResponse {
+        if let response = try await Segmented.fetch(url, into: part, expected: expected, options: options,
+                                                    progress: progress, threshold: segmentedThreshold) {
+            return response
+        }
         let fileManager = FileManager.default
         if !options.keepsPartialFile { try? fileManager.removeItem(at: part) }
         let reporter = progress.map(Reporter.init)

@@ -1,5 +1,21 @@
 # Fix log
 
+## 2026-12-21 Kept part file already at 100% was wiped on 416
+
+Symptom: With `keepsPartialFile: true`, a part file that already held every byte sent `Range: bytes=<total>-`, received `416 Content-Range: bytes */<total>`, and threw `Restart`, deleting the part file and re-downloading from zero.
+Cause: `Transfer` treated every `416` response as `Restart` without checking whether `Content-Range` confirmed the file was already complete.
+Fix: `ContentRange.unsatisfiedTotal` parses `bytes */<total>`; when `total == sink.written`, `Transfer` completes cleanly and lets the SHA-256 check verify the file.
+Test: `alreadyCompletePartFileOn416VerifiesWithoutRedownloading`.
+Rule: On 416, check whether the server's `bytes */<total>` matches the bytes already on disk before restarting.
+
+## 2026-12-21 Redirects kept Authorization across scheme downgrades and could drop Accept-Encoding
+
+Symptom: A redirect from `https://host` to `http://host` kept the `Authorization` header because only the host was compared; `Accept-Encoding: identity` was not explicitly carried across redirects.
+Cause: `Redirects.carry` checked only `url.host` and carried only `Range` and `If-Range`.
+Fix: Compare host, scheme, and port (full origin) before keeping `Authorization`, and carry `Accept-Encoding` alongside `Range` and `If-Range`.
+Test: `redirectsDropAuthorizationOnSchemeDowngradeAndKeepAcceptEncoding`.
+Rule: Authorization is scoped to an origin (scheme + host + port), not a hostname alone.
+
 ## 2026-12-09 A build behind a fixed link looked unknown after a network blip
 
 Symptom: `Download.stamp(of:)` returned nil when the first HEAD request met a 503 or a Wi-Fi drop, so an app comparing stamps saw "can't tell" while every download of the same URL would have ridden it out.

@@ -87,7 +87,7 @@ final class Stub: URLProtocol, @unchecked Sendable {
             return
         }
         var headers = reply.headers
-        if !reply.noLength { headers["Content-Length"] = String(reply.body.count) }
+        if !reply.noLength, headers["Content-Length"] == nil { headers["Content-Length"] = String(reply.body.count) }
         let response = HTTPURLResponse(url: url, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         let limit = min(reply.dropAfter ?? reply.body.count, reply.body.count)

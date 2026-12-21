@@ -96,34 +96,68 @@ final class Sink: @unchecked Sendable {
     func close() { try? handle.close() }
 }
 
-/// Sends progress at most ten times a second, and always the first bytes and when told to.
-final class Reporter: @unchecked Sendable {
-    // Called from one place at a time, like Sink.
+/// Sends progress at most ten times a second (plus first bytes and forced updates), tracking a smoothed
+/// bytes-per-second rate so UIs can show speed and ETA without jitter. Thread-safe for segmented transfers.
+final class Reporter: Sendable {
+    private struct State {
+        var lastReport: ContinuousClock.Instant?
+        var lastReportedReceived: Int64 = 0
+        var lastSampleTime: ContinuousClock.Instant?
+        var lastSampleReceived: Int64 = 0
+        var speed: Double?
+    }
+
     private let send: @Sendable (DownloadProgress) -> Void
-    private var last: ContinuousClock.Instant?
-    private var lastReceived: Int64 = 0
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
     init(_ send: @escaping @Sendable (DownloadProgress) -> Void) { self.send = send }
 
     func report(_ received: Int64, _ total: Int64?, force: Bool = false) {
         let now = ContinuousClock.now
-        let firstBytes = lastReceived == 0 && received > 0
-        if !force, !firstBytes, let last, now - last < .milliseconds(100) { return }
-        last = now
-        lastReceived = received
-        send(DownloadProgress(received: received, total: total))
+        let progress: DownloadProgress? = state.withLock { s in
+            if s.lastSampleTime == nil {
+                s.lastSampleTime = now
+                s.lastSampleReceived = received
+            } else if received < s.lastSampleReceived {
+                // Download restarted from 0: reset speed measurement.
+                s.lastSampleTime = now
+                s.lastSampleReceived = received
+                s.speed = nil
+            } else if let sampleTime = s.lastSampleTime {
+                let elapsed = sampleTime.duration(to: now)
+                let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) * 1e-18
+                if seconds >= 0.05 {
+                    let delta = received - s.lastSampleReceived
+                    if delta > 0 {
+                        let instant = Double(delta) / seconds
+                        s.speed = s.speed.map { $0 * 0.7 + instant * 0.3 } ?? instant
+                    }
+                    s.lastSampleTime = now
+                    s.lastSampleReceived = received
+                }
+            }
+            let firstBytes = s.lastReportedReceived == 0 && received > 0
+            if !force, !firstBytes, let last = s.lastReport, now - last < .milliseconds(100) { return nil }
+            s.lastReport = now
+            s.lastReportedReceived = received
+            return DownloadProgress(received: received, total: total, bytesPerSecond: s.speed)
+        }
+        if let progress { send(progress) }
     }
 }
 
 /// Keeps the headers a ranged request needs across a redirect (archive.org sends to a storage node), and
-/// drops Authorization when the redirect leaves the host.
+/// drops Authorization when the redirect leaves the origin (host, scheme, or port).
 enum Redirects {
     static func carry(from original: URLRequest?, to new: URLRequest) -> URLRequest {
         var request = new
-        for name in ["Range", "If-Range"] {
+        for name in ["Range", "If-Range", "Accept-Encoding"] {
             if let value = original?.value(forHTTPHeaderField: name) { request.setValue(value, forHTTPHeaderField: name) }
         }
-        if original?.url?.host?.lowercased() != new.url?.host?.lowercased() {
+        let sameOrigin = original?.url?.host?.lowercased() == new.url?.host?.lowercased()
+            && original?.url?.scheme?.lowercased() == new.url?.scheme?.lowercased()
+            && original?.url?.port == new.url?.port
+        if !sameOrigin {
             request.setValue(nil, forHTTPHeaderField: "Authorization")
         }
         return request
@@ -181,6 +215,7 @@ final class Transfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let reporter: Reporter?
     private var continuation: CheckedContinuation<Void, Error>?
     private var failure: Error?
+    private var alreadyComplete = false
     private(set) var response: HTTPURLResponse?
     private(set) var total: Int64?
 
@@ -220,6 +255,14 @@ final class Transfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
                 guard let range = ContentRange(http), range.first == resumingAt, resumingAt == sink.written else { throw Restart() }
                 total = range.total ?? length.map { sink.written + $0 }
             case .whole(.some) where http.statusCode == 416:
+                // A kept part file that already holds every byte gets 416 with "bytes */<total>": don't wipe it.
+                if let total = ContentRange.unsatisfiedTotal(http), total == sink.written {
+                    self.total = total
+                    self.alreadyComplete = true
+                    reporter?.report(sink.received, total, force: true)
+                    completionHandler(.cancel)
+                    return
+                }
                 throw Restart()
             case .whole where (200..<300).contains(http.statusCode) && http.statusCode != 206:
                 if sink.written > 0 { try sink.reset() }
@@ -264,6 +307,9 @@ final class Transfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         self.continuation = nil
         if let failure {
             continuation?.resume(throwing: failure)
+        } else if alreadyComplete {
+            reporter?.report(sink.received, total ?? sink.received, force: true)
+            continuation?.resume()
         } else if let error {
             continuation?.resume(throwing: error)
         } else if let total, sink.received < total {
@@ -287,6 +333,13 @@ struct ContentRange {
               let first = Int64(match.1) else { return nil }
         self.first = first
         total = Int64(match.3)
+    }
+
+    /// The total length in a 416 response's "Content-Range: bytes */1000".
+    static func unsatisfiedTotal(_ response: HTTPURLResponse) -> Int64? {
+        guard let value = response.value(forHTTPHeaderField: "Content-Range"),
+              let match = value.wholeMatch(of: /\s*bytes\s+\*\/(\d+)\s*/) else { return nil }
+        return Int64(match.1)
     }
 }
 

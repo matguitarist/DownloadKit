@@ -4,10 +4,13 @@ import Foundation
 public struct DownloadProgress: Sendable, Equatable {
     public var received: Int64
     public var total: Int64?
+    /// Smoothed transfer speed in bytes per second, once enough time has passed to measure it.
+    public var bytesPerSecond: Double?
 
-    public init(received: Int64, total: Int64?) {
+    public init(received: Int64, total: Int64?, bytesPerSecond: Double? = nil) {
         self.received = received
         self.total = total
+        self.bytesPerSecond = bytesPerSecond
     }
 
     /// From 0 to 1, or nil when the total isn't known.
@@ -15,6 +18,16 @@ public struct DownloadProgress: Sendable, Equatable {
         guard let total else { return nil }
         guard total > 0 else { return 1 }
         return min(1, Double(received) / Double(total))
+    }
+
+    /// Estimated seconds remaining at the current `bytesPerSecond`, or nil when total or speed isn't known.
+    public var estimatedSecondsRemaining: TimeInterval? {
+        guard let total, let bytesPerSecond, bytesPerSecond > 0 else { return nil }
+        return Double(max(0, total - received)) / bytesPerSecond
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.received == rhs.received && lhs.total == rhs.total
     }
 }
 
@@ -124,10 +137,14 @@ public struct DownloadOptions: Sendable {
     public var keepsPartialFile: Bool
     /// Seconds a request may wait for bytes before it counts as timed out; nil keeps the session's.
     public var timeout: TimeInterval?
+    /// Parallel byte-range connections to use when downloading a large file whose server advertises
+    /// `Accept-Ranges: bytes`. Defaults to 1 (single connection); clamped to 1...8. Falls back to 1 automatically
+    /// for small files or servers without range support.
+    public var connections: Int
 
     public init(session: URLSession = .shared, headers: [String: String] = [:], userAgent: String = DownloadOptions.defaultUserAgent,
                 retry: RetryPolicy = .standard, keepsPartialFile: Bool = false, timeout: TimeInterval? = nil,
-                usesSystemUserAgent: Bool = false, prefersSuggestedFilename: Bool = false) {
+                usesSystemUserAgent: Bool = false, prefersSuggestedFilename: Bool = false, connections: Int = 1) {
         self.session = session
         self.headers = headers
         self.userAgent = userAgent
@@ -136,6 +153,7 @@ public struct DownloadOptions: Sendable {
         self.retry = retry
         self.keepsPartialFile = keepsPartialFile
         self.timeout = timeout
+        self.connections = min(max(connections, 1), 8)
     }
 
     /// "<App>/<version> DownloadKit", from the main bundle's name and short version.

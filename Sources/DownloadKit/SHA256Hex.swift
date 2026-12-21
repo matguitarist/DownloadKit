@@ -10,14 +10,15 @@ public enum SHA256Hex {
         string(SHA256.hash(data: data))
     }
 
+    private static let hexDigits = Array("0123456789abcdef".utf8)
+
     /// A digest as 64 lowercase hex characters.
     public static func string(_ digest: SHA256.Digest) -> String {
-        let digits = Array("0123456789abcdef".utf8)
         var bytes = [UInt8]()
         bytes.reserveCapacity(64)
         for byte in digest {
-            bytes.append(digits[Int(byte >> 4)])
-            bytes.append(digits[Int(byte & 0x0f)])
+            bytes.append(hexDigits[Int(byte >> 4)])
+            bytes.append(hexDigits[Int(byte & 0x0f)])
         }
         return String(decoding: bytes, as: UTF8.self)
     }
