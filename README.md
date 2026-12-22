@@ -20,7 +20,7 @@ macOS 14 or iOS 17 or later. No dependencies.
 SwiftPM (`Package.swift`):
 
 ```swift
-.package(url: "https://github.com/matguitarist/DownloadKit", from: "0.3.0"),
+.package(url: "https://github.com/matguitarist/DownloadKit", from: "0.4.0"),
 // in the target:
 .product(name: "DownloadKit", package: "DownloadKit"),
 ```
@@ -31,7 +31,7 @@ XcodeGen (`project.yml`):
 packages:
   DownloadKit:
     url: https://github.com/matguitarist/DownloadKit
-    from: 0.3.0
+    from: 0.4.0
 targets:
   App:
     dependencies:
@@ -59,8 +59,8 @@ let zip = try await Download.file(release.installerURL, into: folder)
 defer { try? FileManager.default.removeItem(at: folder) }
 ```
 
-`progress` gets `received` and `total` bytes (`total` is nil when the server doesn't say) and `fraction`. It comes at
-most ten times a second, and once at the end.
+`progress` gets `received` and `total` bytes (`total` is nil when the server doesn't say), `fraction`, smoothed
+`bytesPerSecond`, and `estimatedSecondsRemaining`. It comes at most ten times a second, and once at the end.
 
 A failure throws a `URLError` (offline, timed out), `CancellationError` when the task was cancelled, or a
 `DownloadError`: `.http(status:url:)`, `.rateLimited(until:status:)`, `.checksumMismatch(expected:actual:)`,
@@ -93,6 +93,7 @@ options.headers = ["apikey": key]                 // Authorization is dropped wh
 options.retry = .patient                          // .standard (4 tries), .patient (9, up to 30 s apart), .none
 options.keepsPartialFile = true                   // a stopped download picks up from its part file next time,
                                                   // with If-Range: a file changed on the server starts over
+options.connections = 4                           // 1...8 parallel byte-range streams for large files (falls back to 1)
 options.timeout = 60
 options.session = mySession                       // tests pass one with a URLProtocol stub
 ```
@@ -120,6 +121,7 @@ let zipHash = SHA256Hex.find(for: "bg3se.zip", in: sidecar, from: sidecarURL.las
 
 // A new build behind a fixed link: compare with the stamp saved at install.
 let stamp = await Download.stamp(of: nightlyURL)                   // "<ETag> <Last-Modified>", or nil; retried
+let size = await Download.contentLength(of: archiveURL)            // byte size from HEAD, or nil
 ```
 
 ## GitHub releases
