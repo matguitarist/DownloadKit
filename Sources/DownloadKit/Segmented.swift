@@ -29,6 +29,14 @@ enum Segmented {
         guard acceptRanges.contains("bytes"), let total = Download.contentLength(from: head), total >= threshold else { return nil }
 
         let validator = Download.strongValidator(head)
+        let segmentURL = head.url ?? url
+        let segmentOptions: DownloadOptions = {
+            var copy = options
+            if !Redirects.sameOrigin(url, segmentURL) {
+                copy.headers = options.headers.filter { $0.key.lowercased() != "authorization" }
+            }
+            return copy
+        }()
         let ranges = split(total: total, into: count)
         guard ranges.count > 1 else { return nil }
 
@@ -40,9 +48,13 @@ enum Segmented {
         let handle = try FileHandle(forUpdating: part)
         let fd = handle.fileDescriptor
         guard ftruncate(fd, total) == 0 else {
+            let err = errno
             try? handle.close()
             try? fileManager.removeItem(at: part)
-            throw CocoaError(.fileWriteOutOfSpace, userInfo: [NSURLErrorKey: part])
+            if err == ENOSPC || err == EDQUOT {
+                throw CocoaError(.fileWriteOutOfSpace, userInfo: [NSURLErrorKey: part])
+            }
+            throw POSIXError(POSIXErrorCode(rawValue: err) ?? .EIO)
         }
 
         let reporter = progress.map(Reporter.init)
@@ -55,8 +67,8 @@ enum Segmented {
                 for (index, range) in ranges.enumerated() {
                     group.addTask {
                         let response = try await downloadSegment(
-                            url: url, fd: fd, start: range.start, end: range.end, total: total,
-                            validator: validator, options: options, counter: counter, reporter: reporter)
+                            url: segmentURL, fd: fd, start: range.start, end: range.end, total: total,
+                            validator: validator, options: segmentOptions, counter: counter, reporter: reporter)
                         if index == 0 { firstResponse.withLock { $0 = response } }
                     }
                 }
@@ -177,7 +189,9 @@ private final class SegmentTransfer: NSObject, URLSessionDataDelegate, @unchecke
             guard let http = response as? HTTPURLResponse else { throw DownloadError.badResponse(url) }
             self.response = http
             if http.statusCode == 206 {
-                if let range = ContentRange(http), range.first != start { throw Segmented.Fallback() }
+                guard let range = ContentRange(http), range.first == start, range.total == total else {
+                    throw Segmented.Fallback()
+                }
                 completionHandler(.allow)
                 return
             }

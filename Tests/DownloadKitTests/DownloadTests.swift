@@ -4,7 +4,7 @@ import Testing
 
 private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) }
 private func parts(in folder: URL) -> [String] {
-    ((try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []).filter { $0.hasSuffix(".part") }
+    ((try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []).filter { $0.contains(".part") }
 }
 
 @Test func downloadsAFileWithProgressAndLeavesNoPartFile() async throws {
@@ -449,12 +449,182 @@ private func parts(in folder: URL) -> [String] {
 
 @Test func retryWaitsDoubleUpToTheLimit() {
     let policy = RetryPolicy(attempts: 9, delay: .seconds(2), maxDelay: .seconds(30))
-    #expect((1...6).map { policy.wait(after: $0) } == [.seconds(2), .seconds(4), .seconds(8), .seconds(16), .seconds(30), .seconds(30)])
+    #expect((1...6).map { policy.baseWait(after: $0) } == [.seconds(2), .seconds(4), .seconds(8), .seconds(16), .seconds(30), .seconds(30)])
     #expect(RetryPolicy(attempts: 0).attempts == 1)
+
+    // Randomized jitter stays within ±25% of baseWait (and never exceeds maxDelay) and varies across samples.
+    var samples: Set<Duration> = []
+    for _ in 0..<20 {
+        let w = policy.wait(after: 2)    // base 4s -> [3s, 5s]
+        #expect(w >= .seconds(3) && w <= .seconds(5))
+        samples.insert(w)
+        let capped = policy.wait(after: 6)    // base 30s -> [22.5s, 30s]
+        #expect(capped >= .milliseconds(22_500) && capped <= .seconds(30))
+    }
+    #expect(samples.count > 1)
+    #expect(RetryPolicy(attempts: 3, delay: .zero).wait(after: 1) == .zero)
 }
 
 @Test func progressKnowsWhenItCantTell() {
     #expect(DownloadProgress(received: 5, total: nil).fraction == nil)
     #expect(DownloadProgress(received: 0, total: 0).fraction == 1)
     #expect(DownloadProgress(received: 25, total: 100).fraction == 0.25)
+}
+
+// MARK: New safety, concurrency, conditional GET, and maxBytes tests
+
+@Test func rangeCreatesParentDirectoryAndValidatesBounds() async throws {
+    let body = Samples.bytes(4096)
+    let (id, options) = Stub.server(Stub.serving(body))
+    let nested = Samples.folder().appending(path: "deep/nested/range.bin")
+    try await Download.range(Samples.url, offset: 100, length: 500, appendingTo: nested, options: options)
+    #expect(try Data(contentsOf: nested) == body.subdata(in: 100..<600))
+
+    // Zero length is a valid no-op without issuing a network request.
+    let zeroFile = Samples.folder().appending(path: "empty/zero.bin")
+    try await Download.range(Samples.url, offset: 0, length: 0, appendingTo: zeroFile, options: options)
+    #expect(Stub.requests(id).count == 1)
+
+    // Negative offset, negative length, and Int64 overflow are rejected before any request.
+    await #expect(throws: DownloadError.invalidRange(offset: -1, length: 10)) {
+        try await Download.range(Samples.url, offset: -1, length: 10, appendingTo: nested, options: options)
+    }
+    await #expect(throws: DownloadError.invalidRange(offset: 0, length: -5)) {
+        try await Download.range(Samples.url, offset: 0, length: -5, appendingTo: nested, options: options)
+    }
+    await #expect(throws: DownloadError.invalidRange(offset: Int64.max - 5, length: 10)) {
+        try await Download.range(Samples.url, offset: Int64.max - 5, length: 10, appendingTo: nested, options: options)
+    }
+    #expect(Stub.requests(id).count == 1)
+}
+
+@Test func rangeCapsOversized206ResponseToRequestedLength() async throws {
+    let body = Samples.bytes(20_000)
+    let (_, options) = Stub.server { _, _ in
+        // Server ignores requested end byte and streams all 20,000 bytes on a 206.
+        Stub.Reply(status: 206, headers: ["Content-Range": "bytes 0-19999/20000"], body: body)
+    }
+    let file = Samples.folder().appending(path: "capped.bin")
+    // Request only 1000 bytes (smaller than one 4096-byte Stub chunk).
+    try await Download.range(Samples.url, offset: 0, length: 1000, appendingTo: file, options: options)
+    #expect(try Data(contentsOf: file) == body.prefix(1000))
+
+    // Request 5000 bytes (spans multiple chunks, second chunk overflows).
+    let file2 = Samples.folder().appending(path: "capped2.bin")
+    try await Download.range(Samples.url, offset: 0, length: 5000, appendingTo: file2, options: options)
+    #expect(try Data(contentsOf: file2) == body.prefix(5000))
+}
+
+@Test func concurrentDownloadsWithKeepsPartialFileFalseNeverClobber() async throws {
+    let body = Samples.bytes(60_000)
+    let expected = SHA256Hex.of(body)
+    let (_, options) = Stub.server(Stub.serving(body))
+    let folder = Samples.folder()
+    let destination = folder.appending(path: "shared.zip")
+
+    try await withThrowingTaskGroup(of: URL.self) { group in
+        for _ in 0..<6 {
+            group.addTask {
+                try await Download.file(Samples.url, to: destination, options: options)
+            }
+        }
+        for try await url in group {
+            #expect(url == destination)
+        }
+    }
+    #expect(try SHA256Hex.ofFile(destination) == expected)
+    #expect(parts(in: folder).isEmpty)
+
+    // Also test concurrent downloads via `into:` targeting the same folder and URL.
+    let intoFolder = Samples.folder()
+    try await withThrowingTaskGroup(of: URL.self) { group in
+        for _ in 0..<6 {
+            group.addTask {
+                try await Download.file(Samples.url, into: intoFolder, options: options)
+            }
+        }
+        for try await url in group {
+            #expect(url == intoFolder.appending(path: "game-1.0.zip"))
+        }
+    }
+    #expect(try SHA256Hex.ofFile(intoFolder.appending(path: "game-1.0.zip")) == expected)
+    #expect(parts(in: intoFolder).isEmpty)
+}
+
+@Test func moveIntoPlaceReplacesBrokenSymlinkWithoutOrphaningPart() async throws {
+    let body = Samples.bytes(4096)
+    let (_, options) = Stub.server(Stub.serving(body))
+    let folder = Samples.folder()
+    let destination = folder.appending(path: "target.zip")
+    let missing = folder.appending(path: "does-not-exist")
+    try FileManager.default.createSymbolicLink(at: destination, withDestinationURL: missing)
+
+    // Sanity check: fileExists is false for a broken symlink, while lstat succeeds.
+    #expect(!exists(destination))
+    var st = stat()
+    #expect(lstat(destination.path(percentEncoded: false), &st) == 0)
+
+    let out = try await Download.file(Samples.url, to: destination, sha256: SHA256Hex.of(body), options: options)
+    #expect(out == destination)
+    #expect(try Data(contentsOf: destination) == body)
+    #expect(parts(in: folder).isEmpty)
+    #expect(lstat(destination.path(percentEncoded: false), &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG)
+}
+
+@Test func cleanNameStripsNulBytesAndLeadingDots() {
+    #expect(Download.cleanName(".download-abc123.part") == "download-abc123.part")
+    #expect(Download.cleanName("...hidden.zip") == "hidden.zip")
+    #expect(Download.cleanName("../../.env") == "env")
+    #expect(Download.cleanName("foo\0bar.zip") == "foobar.zip")
+    #expect(Download.cleanName("\0") == nil)
+    #expect(Download.cleanName("...") == nil)
+    #expect(Download.cleanName(" . . ") == nil)
+    #expect(Download.cleanName("SMAPI-4.1.0-installer.zip") == "SMAPI-4.1.0-installer.zip")
+}
+
+@Test func dataIfModifiedHandles304And200() async throws {
+    let body = Data("{\"ok\":true}".utf8)
+    let (id, options) = Stub.server { request, _ in
+        if request.value(forHTTPHeaderField: "If-None-Match") == "\"etag-1\"" {
+            return Stub.Reply(status: 304, headers: ["ETag": "\"etag-1\"", "Content-Length": "999999"])
+        }
+        return Stub.Reply(status: 200, headers: [
+            "ETag": "\"etag-2\"",
+            "Last-Modified": "Wed, 21 Oct 2026 07:28:00 GMT",
+        ], body: body)
+    }
+
+    let fresh = try await Download.dataIfModified(from: Samples.url, etag: "\"old\"", lastModified: "Mon, 01 Jan 2026 00:00:00 GMT", options: options)
+    #expect(fresh == .modified(body, etag: "\"etag-2\"", lastModified: "Wed, 21 Oct 2026 07:28:00 GMT"))
+    let firstReq = try #require(Stub.requests(id).first)
+    #expect(firstReq.value(forHTTPHeaderField: "If-None-Match") == "\"old\"")
+    #expect(firstReq.value(forHTTPHeaderField: "If-Modified-Since") == "Mon, 01 Jan 2026 00:00:00 GMT")
+
+    // 304 returns .notModified even with a tight maxBytes guard.
+    let cached = try await Download.dataIfModified(from: Samples.url, etag: "\"etag-1\"", maxBytes: 0, options: options)
+    #expect(cached == .notModified)
+}
+
+@Test func dataMaxBytesRejectsOversizedResponses() async throws {
+    let body = Samples.bytes(10_000)
+
+    // 1. Exact fit succeeds.
+    let (_, exactOptions) = Stub.server(Stub.serving(body))
+    #expect(try await Download.data(from: Samples.url, maxBytes: 10_000, options: exactOptions) == body)
+
+    // 2. Rejected upfront via Content-Length and not retried.
+    let (idCL, clOptions) = Stub.server(Stub.serving(body))
+    await #expect(throws: DownloadError.responseTooLarge(limit: 1024, url: Samples.url)) {
+        _ = try await Download.data(from: Samples.url, maxBytes: 1024, options: clOptions)
+    }
+    #expect(Stub.requests(idCL).count == 1)
+
+    // 3. Rejected during streaming when server omits Content-Length.
+    let (idChunked, chunkedOptions) = Stub.server { _, _ in
+        Stub.Reply(status: 200, body: body, noLength: true)
+    }
+    await #expect(throws: DownloadError.responseTooLarge(limit: 2000, url: Samples.url)) {
+        _ = try await Download.data(from: Samples.url, maxBytes: 2000, options: chunkedOptions)
+    }
+    #expect(Stub.requests(idChunked).count == 1)
 }

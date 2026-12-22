@@ -82,6 +82,7 @@ final class Stub: URLProtocol, @unchecked Sendable {
         if let target = reply.redirect {
             let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: "HTTP/1.1", headerFields: ["Location": target.absoluteString])!
             var next = URLRequest(url: target)
+            next.httpMethod = request.httpMethod
             next.setValue(id, forHTTPHeaderField: "X-Stub")
             client?.urlProtocol(self, wasRedirectedTo: next, redirectResponse: response)
             return

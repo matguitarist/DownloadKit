@@ -85,15 +85,33 @@ func aNetworkThatComesBackIsTriedAgain(_ code: URLError.Code) async throws {
     #expect(Retrying.wait(before: 2, after: limited, policy: .standard, now: now) == nil)
     let patient = RetryPolicy(attempts: 4, maxRetryAfter: .seconds(120))
     #expect(Retrying.wait(before: 2, after: limited, policy: patient, now: now) == .seconds(90))
-    #expect(Retrying.wait(before: 2, after: DownloadError.rateLimited(until: nil), policy: patient, now: now) == nil)
+    let nilResetWait = Retrying.wait(before: 2, after: DownloadError.rateLimited(until: nil), policy: patient, now: now)
+    #expect(nilResetWait != nil && nilResetWait! >= .milliseconds(750) && nilResetWait! <= .milliseconds(1250))
     #expect(Retrying.wait(before: 2, after: DownloadError.rateLimited(until: now.addingTimeInterval(-5)), policy: patient, now: now) == .zero)
-    #expect(Retrying.wait(before: 3, after: URLError(.notConnectedToInternet), policy: .standard, now: now) == .seconds(2))
+    let netWait = Retrying.wait(before: 3, after: URLError(.notConnectedToInternet), policy: .standard, now: now)
+    #expect(netWait != nil && netWait! >= .milliseconds(1500) && netWait! <= .milliseconds(2500))
+}
+
+@Test func rateLimitedWithoutUntilRetriesWithBackoff() async throws {
+    let (id, options) = Stub.server(retry: RetryPolicy(attempts: 3, delay: .zero)) { _, index in
+        if index == 0 {
+            return Stub.Reply(status: 429, headers: ["X-RateLimit-Remaining": "0"])
+        }
+        return Stub.Reply(body: Data("recovered".utf8))
+    }
+    let data = try await Download.data(from: Samples.url, options: options)
+    #expect(data == Data("recovered".utf8))
+    #expect(Stub.requests(id).count == 2)
 }
 
 @Test func retryAfterReadsSecondsAndDates() {
     let now = Date(timeIntervalSince1970: 1_000_000)
     #expect(HTTPStatus.retryAfter("30", now: now) == now.addingTimeInterval(30))
+    #expect(HTTPStatus.retryAfter("-5", now: now) == now)
     #expect(HTTPStatus.retryAfter("Wed, 21 Oct 2026 07:28:00 GMT") == Date(timeIntervalSince1970: 1_792_567_680))
+    #expect(HTTPStatus.retryAfter("Thu, 29 Feb 2024 00:00:00 GMT") == Date(timeIntervalSince1970: 1_709_164_800))
+    #expect(HTTPStatus.retryAfter("Thu, 29 Feb 2025 00:00:00 GMT") == nil)
+    #expect(HTTPStatus.retryAfter("Wed, 31 Feb 2026 07:28:00 GMT") == nil)
     #expect(HTTPStatus.retryAfter("soon") == nil)
 }
 
@@ -104,7 +122,7 @@ func aNetworkThatComesBackIsTriedAgain(_ code: URLError.Code) async throws {
     let errors: [DownloadError] = [.http(status: 404, url: url), .http(status: 403, url: url), .http(status: 502, url: url),
                                    .http(status: 418, url: url), .rateLimited(until: nil), .rateLimited(until: .now + 600, status: 403),
                                    .checksumMismatch(expected: "a", actual: "b"), .invalidChecksum("x"), .rangesNotSupported(url),
-                                   .badResponse(url)]
+                                   .badResponse(url), .responseTooLarge(limit: 1024, url: url), .invalidRange(offset: -1, length: 10)]
     for error in errors {
         let text = (error as Error).localizedDescription
         #expect(!text.isEmpty && !text.contains("DownloadKit.DownloadError"), "\(error)")

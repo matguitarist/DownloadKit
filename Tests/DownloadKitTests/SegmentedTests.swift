@@ -173,3 +173,111 @@ import Testing
     #expect(carried.value(forHTTPHeaderField: "Authorization") == nil)
     #expect(carried.value(forHTTPHeaderField: "Accept-Encoding") == "identity")
 }
+
+@Test func redirectsNormalizeDefaultPortsForOriginEquality() {
+    var httpsPort = URLRequest(url: URL(string: "https://example.com:443/a")!)
+    httpsPort.setValue("Bearer token", forHTTPHeaderField: "Authorization")
+    let httpsDefault = URLRequest(url: URL(string: "https://example.com/b")!)
+    #expect(Redirects.carry(from: httpsPort, to: httpsDefault).value(forHTTPHeaderField: "Authorization") == "Bearer token")
+
+    var httpsImplicit = URLRequest(url: URL(string: "https://example.com/a")!)
+    httpsImplicit.setValue("Bearer token", forHTTPHeaderField: "Authorization")
+    #expect(Redirects.carry(from: httpsImplicit, to: URLRequest(url: URL(string: "https://example.com:443/b")!))
+        .value(forHTTPHeaderField: "Authorization") == "Bearer token")
+
+    var httpPort = URLRequest(url: URL(string: "http://example.com:80/a")!)
+    httpPort.setValue("Bearer token", forHTTPHeaderField: "Authorization")
+    #expect(Redirects.carry(from: httpPort, to: URLRequest(url: URL(string: "http://example.com/b")!))
+        .value(forHTTPHeaderField: "Authorization") == "Bearer token")
+
+    var customPort = URLRequest(url: URL(string: "https://example.com:8443/a")!)
+    customPort.setValue("Bearer token", forHTTPHeaderField: "Authorization")
+    var defaultPort = URLRequest(url: URL(string: "https://example.com/b")!)
+    defaultPort.setValue("Bearer token", forHTTPHeaderField: "Authorization")
+    #expect(Redirects.carry(from: customPort, to: defaultPort).value(forHTTPHeaderField: "Authorization") == nil)
+}
+
+@Test func segmentedDownloadFallsBackWhen206OmitsOrMismatchesContentRange() async throws {
+    let body = Samples.bytes(20_000)
+
+    // Case 1: 206 without Content-Range -> Segmented.fetch returns nil and deletes part; Download.fetch falls back cleanly.
+    let (_, missingCRBase) = Stub.server { request, _ in
+        if request.httpMethod == "HEAD" {
+            return Stub.Reply(status: 200, headers: ["Content-Length": "\(body.count)", "Accept-Ranges": "bytes"])
+        }
+        if request.value(forHTTPHeaderField: "Range") != nil {
+            return Stub.Reply(status: 206, body: body.prefix(5000))
+        }
+        return Stub.Reply(status: 200, body: body)
+    }
+    var missingCROptions = missingCRBase
+    missingCROptions.connections = 4
+    let part1 = Samples.folder().appending(path: ".missing-cr.part")
+    #expect(try await Segmented.fetch(Samples.url, into: part1, expected: nil, options: missingCROptions, progress: nil, threshold: 1024) == nil)
+    #expect(!FileManager.default.fileExists(atPath: part1.path(percentEncoded: false)))
+    _ = try await Download.fetch(Samples.url, into: part1, expected: SHA256Hex.of(body), options: missingCROptions, progress: nil, segmentedThreshold: 1024)
+    #expect(try Data(contentsOf: part1) == body)
+
+    // Case 2: 206 reports a different total size (e.g. file changed on server with no ETag/Last-Modified validator).
+    let changedBody = Samples.bytes(24_000)
+    let (_, mismatchBase) = Stub.server { request, _ in
+        if request.httpMethod == "HEAD" {
+            return Stub.Reply(status: 200, headers: ["Content-Length": "\(body.count)", "Accept-Ranges": "bytes"])
+        }
+        if let range = request.value(forHTTPHeaderField: "Range"),
+           let match = range.wholeMatch(of: /bytes=(\d+)-(\d+)/),
+           let first = Int(match.1), let last = Int(match.2) {
+            return Stub.Reply(status: 206, headers: [
+                "Content-Range": "bytes \(first)-\(last)/\(changedBody.count)",
+            ], body: changedBody.subdata(in: first..<(last + 1)))
+        }
+        return Stub.Reply(status: 200, body: changedBody)
+    }
+    var mismatchOptions = mismatchBase
+    mismatchOptions.connections = 4
+    let part2 = Samples.folder().appending(path: ".changed-total.part")
+    #expect(try await Segmented.fetch(Samples.url, into: part2, expected: nil, options: mismatchOptions, progress: nil, threshold: 1024) == nil)
+    #expect(!FileManager.default.fileExists(atPath: part2.path(percentEncoded: false)))
+    _ = try await Download.fetch(Samples.url, into: part2, expected: SHA256Hex.of(changedBody), options: mismatchOptions, progress: nil, segmentedThreshold: 1024)
+    #expect(try Data(contentsOf: part2) == changedBody)
+}
+
+@Test func segmentedDownloadReusesRedirectedHeadURLWithoutLeakingAuthorization() async throws {
+    let body = Samples.bytes(40_000)
+    let origin = URL(string: "https://api.example.com/files/game.zip")!
+    let cdn = URL(string: "https://cdn.storage.net/blobs/game.zip")!
+    let (id, baseOptions) = Stub.server { request, _ in
+        if request.url == origin {
+            return Stub.Reply(redirect: cdn)
+        }
+        if request.httpMethod == "HEAD" {
+            return Stub.Reply(status: 200, headers: [
+                "Content-Length": "\(body.count)",
+                "Accept-Ranges": "bytes",
+                "ETag": "\"v1\"",
+            ])
+        }
+        guard let range = request.value(forHTTPHeaderField: "Range"),
+              let match = range.wholeMatch(of: /bytes=(\d+)-(\d+)/),
+              let first = Int(match.1), let last = Int(match.2) else {
+            return Stub.Reply(status: 200, body: body)
+        }
+        return Stub.Reply(status: 206, headers: [
+            "Content-Range": "bytes \(first)-\(last)/\(body.count)",
+        ], body: body.subdata(in: first..<(last + 1)))
+    }
+    var options = baseOptions
+    options.connections = 4
+    options.headers["Authorization"] = "Bearer secret"
+    let part = Samples.folder().appending(path: ".redir.part")
+    _ = try await Download.fetch(origin, into: part, expected: SHA256Hex.of(body), options: options, progress: nil, segmentedThreshold: 1024)
+    #expect(try Data(contentsOf: part) == body)
+
+    let requests = Stub.requests(id)
+    // Only the initial HEAD hit the redirector; all 4 segment GETs went straight to the resolved CDN URL.
+    let originRequests = requests.filter { $0.url == origin }
+    let cdnGets = requests.filter { $0.url == cdn && $0.httpMethod == "GET" }
+    #expect(originRequests.count == 1 && originRequests[0].httpMethod == "HEAD")
+    #expect(cdnGets.count == 4)
+    #expect(cdnGets.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == nil })
+}

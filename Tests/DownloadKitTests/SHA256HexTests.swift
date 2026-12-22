@@ -63,3 +63,13 @@ import Testing
     // A named line still counts whatever the checksums file is called.
     #expect(SHA256Hex.find(for: "game.zip", in: "\(b)  game.zip\n", from: "other.zip.sha256") == b)
 }
+
+@Test func filenamesWithSpacesDoNotMatchTrailingWordOnly() {
+    let b = String(repeating: "b", count: 64)
+    #expect(SHA256Hex.find(for: "App.dmg", in: "\(b)  My App.dmg\n") == nil)
+    #expect(SHA256Hex.find(for: "App.dmg", in: "\(b) *My App.dmg\n") == nil)
+    #expect(SHA256Hex.find(for: "App.dmg", in: "\(b)  dist/My App.dmg\n") == nil)
+    #expect(SHA256Hex.find(for: "My App.dmg", in: "\(b)  My App.dmg\n") == b)
+    #expect(SHA256Hex.find(for: "My App.dmg", in: "\(b) *My App.dmg\n") == b)
+    #expect(SHA256Hex.find(for: "My App.dmg", in: "\(b)  dist/My App.dmg\n") == b)
+}

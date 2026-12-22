@@ -198,3 +198,113 @@ private func releaseJSON(id: Int = 1, tag: String = "v0.4.6", name: String? = "S
     let release = try JSONDecoder().decode(GitHubRelease.self, from: Data(old.utf8))
     #expect(release.assets.first?.updatedText == nil && release.assets.first?.id == 2)
 }
+
+@Test func allFollowsLinkNextHeaderEvenWhenServerCapsPerPage() async throws {
+    // Simulates Gitea/Forgejo capping per_page at 50 even when per_page=100 is requested.
+    let total = 120
+    let serverCap = 50
+    let (id, options) = Stub.server { request, _ in
+        let items = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let page = Int(items.first { $0.name == "page" }?.value ?? "1")!
+        let start = (page - 1) * serverCap
+        let slice = Array(1...total).dropFirst(start).prefix(serverCap)
+        let list = slice.map { releaseJSON(id: $0, tag: "v0.\($0)") }
+        var headers: [String: String] = [:]
+        if start + slice.count < total {
+            headers["Link"] = "<https://api.github.com/repos/o/r/releases?per_page=100&page=\(page + 1)>; rel=\"next\", <https://api.github.com/repos/o/r/releases?per_page=100&page=3>; rel=\"last\""
+        } else {
+            headers["Link"] = "<https://api.github.com/repos/o/r/releases?per_page=100&page=\(page - 1)>; rel=\"prev\""
+        }
+        return Stub.Reply(headers: headers, body: Data("[\(list.joined(separator: ","))]".utf8))
+    }
+    let releases = try await GitHubRelease.all(owner: "o", repo: "r", limit: 200, token: nil, options: options)
+    #expect(releases.map(\.id) == Array(1...120))
+    #expect(Stub.requests(id).count == 3)
+}
+
+@Test func checksumMatchesSidecarAssetNamesCaseInsensitively() async throws {
+    let base = "https://github.com/o/r/releases/download/v1/"
+    let expected = String(repeating: "e", count: 64)
+    let (_, options) = Stub.server { request, _ in
+        if request.url?.lastPathComponent == "bg3se.zip.SHA256" {
+            return Stub.Reply(body: Data("\(expected)\n".utf8))
+        }
+        return Stub.Reply(status: 404)
+    }
+    let release = GitHubRelease(id: 1, tag: "v1", name: "v1", assets: [
+        GitHubRelease.Asset(id: 1, name: "bg3se.zip", url: URL(string: base + "bg3se.zip")!, size: 10),
+        GitHubRelease.Asset(id: 2, name: "bg3se.zip.SHA256", url: URL(string: base + "bg3se.zip.SHA256")!, size: 65),
+    ])
+    #expect(try await release.checksum(for: release.assets[0], options: options) == expected)
+}
+
+@Test func urlEncodesOwnerAndRepoAsSingleComponents() {
+    let u = GitHubRelease.url("org/sub", "my repo", "releases/latest")
+    #expect(u.absoluteString == "https://api.github.com/repos/org%2Fsub/my%20repo/releases/latest")
+}
+
+@Test func releaseVersionHandlesCoreSuffixesAndPrereleaseNumericRuns() {
+    // Non-numeric core suffixes don't collapse to 0.
+    #expect(ReleaseVersion.compare("1.2a", "1.0") == .orderedDescending)
+    #expect(ReleaseVersion.compare("1.2a", "1.2") == .orderedDescending)
+    #expect(ReleaseVersion.compare("1.2a", "1.2b") == .orderedAscending)
+    #expect(ReleaseVersion.compare("1.2a2", "1.2a10") == .orderedAscending)
+    #expect(ReleaseVersion.compare("1.foo", "1.0") != .orderedSame)
+
+    // Numeric runs inside prerelease identifiers compare numerically.
+    #expect(ReleaseVersion.compare("0.5.0-rc2", "0.5.0-rc10") == .orderedAscending)
+    #expect(ReleaseVersion.isNewer("0.5.0-rc10", than: "0.5.0-rc2"))
+    #expect(ReleaseVersion.isNewer("1.0.0-alpha10", than: "1.0.0-alpha2"))
+    #expect(ReleaseVersion.isNewer("1.0.0", than: "1.0.0-rc10"))
+}
+
+@Test func gitHubAPIFetchesLatestCommitAndTree() async throws {
+    let commitJSON = """
+    {"sha": "abcdef1234567890abcdef1234567890abcdef12",
+     "html_url": "https://github.com/o/r/commit/abcdef1234567890",
+     "commit": {
+       "message": "Fix shaders\\n\\nDetailed body",
+       "author": {"name": "Alice", "date": "2026-04-01T10:00:00Z"},
+       "committer": {"name": "GitHub", "date": "2026-04-01T12:00:00Z"}
+     }}
+    """
+    let treeJSON = """
+    {"sha": "abcdef1234567890",
+     "truncated": false,
+     "tree": [
+       {"path": "profile.xml", "mode": "100644", "type": "blob", "sha": "1111", "size": 256},
+       {"path": "data", "mode": "040000", "type": "tree", "sha": "2222"}
+     ]}
+    """
+    let (id, options) = Stub.server { request, _ in
+        let path = request.url?.path() ?? ""
+        if path.contains("/git/trees/") {
+            return Stub.Reply(body: Data(treeJSON.utf8))
+        }
+        if path.hasSuffix("/commits") {
+            return Stub.Reply(body: Data("[\(commitJSON)]".utf8))
+        }
+        return Stub.Reply(body: Data(commitJSON.utf8))
+    }
+
+    let branchCommit = try await GitHubAPI.latestCommit(owner: "o", repo: "r", branch: "feature/v2", token: "tok", options: options)
+    #expect(branchCommit.sha == "abcdef1234567890abcdef1234567890abcdef12")
+    #expect(branchCommit.shortSHA == "abcdef1")
+    #expect(branchCommit.summary == "Fix shaders")
+    #expect(branchCommit.authorName == "Alice")
+    #expect(branchCommit.date == Date(timeIntervalSince1970: 1_775_044_800))
+
+    let defaultCommit = try await GitHubAPI.latestCommit(owner: "o", repo: "r", token: nil, options: options)
+    #expect(defaultCommit.sha == branchCommit.sha)
+
+    let tree = try await GitHubAPI.tree(owner: "o", repo: "r", sha: branchCommit.sha, recursive: true, token: nil, options: options)
+    #expect(tree.sha == "abcdef1234567890" && !tree.truncated)
+    #expect(tree.entries.count == 2)
+    #expect(tree.entries[0] == GitHubTree.Entry(path: "profile.xml", type: "blob", sha: "1111", size: 256, mode: "100644"))
+
+    let requests = Stub.requests(id)
+    #expect(requests[0].url?.absoluteString == "https://api.github.com/repos/o/r/commits/feature%2Fv2")
+    #expect(requests[0].value(forHTTPHeaderField: "Authorization") == "Bearer tok")
+    #expect(requests[1].url?.absoluteString == "https://api.github.com/repos/o/r/commits?per_page=1")
+    #expect(requests[2].url?.absoluteString == "https://api.github.com/repos/o/r/git/trees/abcdef1234567890abcdef1234567890abcdef12?recursive=1")
+}

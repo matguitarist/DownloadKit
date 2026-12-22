@@ -104,27 +104,70 @@ public struct GitHubRelease: Codable, Hashable, Sendable, Identifiable {
     /// them). Filter with `isPrerelease` and `isDraft`.
     public static func all(owner: String, repo: String, limit: Int = 30, token: String? = environmentToken,
                            options: DownloadOptions = DownloadOptions()) async throws -> [GitHubRelease] {
+        try await all(at: url(owner, repo, "releases"), limit: limit, token: token, options: options)
+    }
+
+    /// Releases newest first from a full releases endpoint URL (GitHub, Gitea, or Forgejo), up to `limit`.
+    public static func all(at apiURL: URL, limit: Int = 30, token: String? = environmentToken,
+                           options: DownloadOptions = DownloadOptions()) async throws -> [GitHubRelease] {
+        guard limit > 0 else { return [] }
         let perPage = min(max(limit, 1), 100)
         var releases: [GitHubRelease] = []
         var page = 1
+        var nextURL: URL?
         while releases.count < limit {
-            var pageURL = url(owner, repo, "releases")
-            pageURL.append(queryItems: [URLQueryItem(name: "per_page", value: String(perPage)), URLQueryItem(name: "page", value: String(page))])
-            let data = try await Download.data(for: request(pageURL, token: token, options: options), options: options)
+            let pageURL: URL
+            if let nextURL {
+                pageURL = nextURL
+            } else {
+                var built = apiURL
+                built.append(queryItems: [URLQueryItem(name: "per_page", value: String(perPage)), URLQueryItem(name: "page", value: String(page))])
+                pageURL = built
+            }
+            let (data, response) = try await Download.dataWithResponse(for: request(pageURL, token: token, options: options), options: options)
             let batch: [GitHubRelease]
             do { batch = try decodeList(data) } catch { throw DownloadError.badResponse(pageURL) }
             releases += batch
-            if batch.count < perPage { break }
-            page += 1
+            if batch.isEmpty { break }
+            if let link = response.value(forHTTPHeaderField: "Link") {
+                if let next = nextLink(in: link, relativeTo: pageURL) {
+                    nextURL = next
+                } else {
+                    break
+                }
+            } else {
+                if batch.count < perPage { break }
+                page += 1
+                nextURL = nil
+            }
         }
         return Array(releases.prefix(limit))
+    }
+
+    /// Extracts the `rel="next"` URL from an RFC 8288 `Link` header, if present.
+    static func nextLink(in header: String, relativeTo base: URL) -> URL? {
+        for match in header.matches(of: /<([^>]+)>((?:\s*;\s*[^,<]+)*)/) {
+            let rawURL = String(match.1).trimmingCharacters(in: .whitespaces)
+            let params = String(match.2)
+            let isNext = params.split(separator: ";").contains { param in
+                let parts = param.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                guard parts.count == 2, parts[0].lowercased() == "rel" else { return false }
+                let value = parts[1].trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                return value.split(whereSeparator: \.isWhitespace).contains { $0.lowercased() == "next" }
+            }
+            if isNext, let resolved = URL(string: rawURL, relativeTo: base)?.absoluteURL {
+                return resolved
+            }
+        }
+        return nil
     }
 
     /// The SHA-256 of `asset`: GitHub's digest, else a "<name>.sha256" file beside it, else its line in a
     /// SHA256SUMS or checksums.txt file of the release. Nil when the release publishes none.
     public func checksum(for asset: Asset, options: DownloadOptions = DownloadOptions()) async throws -> String? {
         if let sha256 = asset.sha256 { return sha256 }
-        let sidecars = [".sha256", ".sha256sum", ".sha256.txt"].compactMap { self.asset(named: asset.name + $0) }
+        let wantedSidecars = [".sha256", ".sha256sum", ".sha256.txt"].map { (asset.name + $0).lowercased() }
+        let sidecars = wantedSidecars.compactMap { wanted in assets.first { $0.name.lowercased() == wanted } }
         let lists = assets.filter { ["sha256sums", "sha256sums.txt", "sha256sum.txt", "checksums.txt", "checksums.sha256"].contains($0.name.lowercased()) }
         for file in sidecars + lists {
             let text = String(decoding: try await Download.data(from: file.url, options: options), as: UTF8.self)
@@ -146,7 +189,10 @@ public struct GitHubRelease: Codable, Hashable, Sendable, Identifiable {
     }
 
     static func url(_ owner: String, _ repo: String, _ path: String) -> URL {
-        api.appending(path: "repos/\(owner)/\(repo)/\(path)")
+        api.appending(component: "repos")
+            .appending(component: owner)
+            .appending(component: repo)
+            .appending(path: path)
     }
 
     static func request(_ url: URL, token: String?, options: DownloadOptions) -> URLRequest {

@@ -26,9 +26,17 @@ public enum Download {
         }
         let folder = destination.deletingLastPathComponent()
         try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
-        let part = folder.appending(path: ".\(destination.lastPathComponent).part")
+        let partName = options.keepsPartialFile
+            ? ".\(destination.lastPathComponent).part"
+            : ".\(destination.lastPathComponent).part-\(UUID().uuidString)"
+        let part = folder.appending(path: partName)
         _ = try await fetch(url, into: part, expected: expected, options: options, progress: progress)
-        try moveIntoPlace(part, at: destination)
+        do {
+            try moveIntoPlace(part, at: destination)
+        } catch {
+            if !options.keepsPartialFile { try? fileManager.removeItem(at: part) }
+            throw error
+        }
         return destination
     }
 
@@ -54,10 +62,18 @@ public enum Download {
         }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let key = SHA256Hex.of(Data(url.absoluteString.utf8)).prefix(16)
-        let part = folder.appending(path: ".download-\(key).part")
+        let partName = options.keepsPartialFile
+            ? ".download-\(key).part"
+            : ".download-\(key).part-\(UUID().uuidString)"
+        let part = folder.appending(path: partName)
         let response = try await fetch(url, into: part, expected: expected, options: options, progress: progress)
         let destination = folder.appending(path: fileName(response, url: url, prefersSuggested: options.prefersSuggestedFilename))
-        try moveIntoPlace(part, at: destination)
+        do {
+            try moveIntoPlace(part, at: destination)
+        } catch {
+            if !options.keepsPartialFile { try? FileManager.default.removeItem(at: part) }
+            throw error
+        }
         return destination
     }
 
@@ -77,17 +93,26 @@ public enum Download {
     /// `progress` gets the range's bytes on disk. Nothing is hashed: check what the bytes make, after.
     public static func range(_ url: URL, offset: Int64, length: Int64, appendingTo file: URL, options: DownloadOptions = DownloadOptions(),
                              progress: (@Sendable (DownloadProgress) -> Void)? = nil) async throws {
+        guard offset >= 0, length >= 0 else {
+            throw DownloadError.invalidRange(offset: offset, length: length)
+        }
+        if length > 0 {
+            let (_, overflow) = offset.addingReportingOverflow(length - 1)
+            if overflow { throw DownloadError.invalidRange(offset: offset, length: length) }
+        }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         let reporter = progress.map(Reporter.init)
         let sink = try await Sink.open(file, hashing: false)
         defer { sink.close() }
         sink.base = rangeBase(of: sink, url: url, offset: offset, length: length)
         reporter?.report(sink.received, length, force: true)
         guard sink.received < length else { return }
+        let lastByte = offset + (length - 1)
         try await Retrying.run(options.retry) {
             guard sink.received < length else { return }
             var request = options.fileRequest(url)
             let start = offset + sink.received
-            request.setValue("bytes=\(start)-\(offset + length - 1)", forHTTPHeaderField: "Range")
+            request.setValue("bytes=\(start)-\(lastByte)", forHTTPHeaderField: "Range")
             try await Transfer(sink: sink, mode: .range(start: start, length: length), reporter: reporter).run(request, session: options.session)
         }
     }
@@ -119,16 +144,50 @@ public enum Download {
     }
 
     /// The body of `url`, for small things: an API answer, a checksums file. Retried like a download.
-    public static func data(from url: URL, options: DownloadOptions = DownloadOptions()) async throws -> Data {
-        try await data(for: options.request(url), options: options)
+    /// Pass `maxBytes` to cap memory usage and throw `DownloadError.responseTooLarge` if the server sends more.
+    public static func data(from url: URL, maxBytes: Int? = nil, options: DownloadOptions = DownloadOptions()) async throws -> Data {
+        try await data(for: options.request(url), maxBytes: maxBytes, options: options)
     }
 
-    static func data(for request: URLRequest, options: DownloadOptions) async throws -> Data {
+    /// Fetches `url` conditionally with `If-None-Match` (`etag`) and/or `If-Modified-Since` (`lastModified`).
+    /// Returns `.notModified` on HTTP 304, or `.modified(data, etag:lastModified:)` on 2xx. Retried like `data`.
+    public static func dataIfModified(
+        from url: URL,
+        etag: String? = nil,
+        lastModified: String? = nil,
+        maxBytes: Int? = nil,
+        options: DownloadOptions = DownloadOptions()
+    ) async throws -> ConditionalResponse {
+        var request = options.request(url)
+        if let etag, !etag.isEmpty { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+        if let lastModified, !lastModified.isEmpty { request.setValue(lastModified, forHTTPHeaderField: "If-Modified-Since") }
+        return try await dataIfModified(for: request, maxBytes: maxBytes, options: options)
+    }
+
+    static func dataIfModified(for request: URLRequest, maxBytes: Int? = nil,
+                               options: DownloadOptions) async throws -> ConditionalResponse {
+        let (data, http) = try await Retrying.run(options.retry) {
+            try await DataTransfer(maxBytes: maxBytes, allowNotModified: true).run(request, session: options.session)
+        }
+        if http.statusCode == 304 { return .notModified }
+        return .modified(data, etag: http.value(forHTTPHeaderField: "ETag"),
+                         lastModified: http.value(forHTTPHeaderField: "Last-Modified"))
+    }
+
+    static func data(for request: URLRequest, maxBytes: Int? = nil, options: DownloadOptions) async throws -> Data {
+        try await dataWithResponse(for: request, maxBytes: maxBytes, options: options).0
+    }
+
+    static func dataWithResponse(for request: URLRequest, maxBytes: Int? = nil,
+                                 options: DownloadOptions) async throws -> (Data, HTTPURLResponse) {
         let url = request.url ?? URL(filePath: "/")
         return try await Retrying.run(options.retry) {
+            if let maxBytes {
+                return try await DataTransfer(maxBytes: maxBytes).run(request, session: options.session)
+            }
             let (data, response) = try await options.session.data(for: request, delegate: RedirectGuard())
-            _ = try HTTPStatus.check(response, url: url)
-            return data
+            let http = try HTTPStatus.check(response, url: url)
+            return (data, http)
         }
     }
 
@@ -272,10 +331,15 @@ public enum Download {
         url.lastPathComponent.removingPercentEncoding.flatMap(cleanName)
     }
 
-    /// `name`'s last part, trimmed; nil when nothing usable is left.
+    /// `name`'s last part, with NUL bytes and leading dots removed, trimmed; nil when nothing usable is left.
     static func cleanName(_ name: String) -> String? {
-        let clean = (name as NSString).lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
-        return clean.isEmpty || clean == "/" || clean == "." || clean == ".." ? nil : clean
+        let noNul = name.replacingOccurrences(of: "\0", with: "")
+        var clean = (noNul as NSString).lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        while let first = clean.first, first == "." || first.isWhitespace {
+            clean.removeFirst()
+        }
+        clean = clean.trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty || clean == "/" ? nil : clean
     }
 
     static func isRegularFile(_ url: URL) -> Bool {
@@ -294,10 +358,28 @@ public enum Download {
 
     static func moveIntoPlace(_ part: URL, at destination: URL) throws {
         let fileManager = FileManager.default
-        if fileManager.fileExists(atPath: destination.path(percentEncoded: false)) {
-            _ = try fileManager.replaceItemAt(destination, withItemAt: part)
-        } else {
+        let partPath = part.path(percentEncoded: false)
+        let destPath = destination.path(percentEncoded: false)
+        var st = stat()
+        if lstat(destPath, &st) == 0, (st.st_mode & S_IFMT) == S_IFLNK {
+            // Broken or valid symlink: replace the link itself (fileExists returns false for broken symlinks).
+            if rename(partPath, destPath) == 0 { return }
+            try fileManager.removeItem(at: destination)
             try fileManager.moveItem(at: part, to: destination)
+            return
         }
+        // Atomic rename replaces an existing regular file or creates a new one without TOCTOU races across
+        // concurrent downloads to the same destination, while refusing to overwrite a directory (EISDIR).
+        if rename(partPath, destPath) == 0 { return }
+        let err = errno
+        if err == EXDEV {
+            if fileManager.fileExists(atPath: destPath) {
+                _ = try fileManager.replaceItemAt(destination, withItemAt: part)
+            } else {
+                try fileManager.moveItem(at: part, to: destination)
+            }
+            return
+        }
+        throw POSIXError(POSIXErrorCode(rawValue: err) ?? .EIO)
     }
 }

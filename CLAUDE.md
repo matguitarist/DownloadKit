@@ -11,13 +11,15 @@ Shared rules for how every project is laid out and named:
 ## Layout
 
 - `Sources/DownloadKit/` no SwiftUI, macOS and iOS:
-  - `Download`: `file(_:to:)`, `file(_:into:)`, `range`, `data`, `stamp`, `temporaryFolder`.
-  - `DownloadOptions`, `RetryPolicy`, `DownloadProgress`, `DownloadError`.
-  - `Transfer.swift`: the data task delegate that streams into the part file, redirects, retries. Internal.
+  - `Download`: `file(_:to:)`, `file(_:into:)`, `range`, `data`, `dataIfModified`, `stamp`, `contentLength`, `temporaryFolder`.
+  - `DownloadOptions`, `RetryPolicy`, `DownloadProgress`, `DownloadError`, `ConditionalResponse`.
+  - `Transfer`, `Sink`, `Reporter`, `Redirects`, `HTTPStatus`, `Retrying`: internal streaming, progress, redirect, HTTP status/date, and retry plumbing.
+  - `Segmented`: parallel byte-range downloads with fallback to single stream. Internal.
   - `Blocking`: a queue of its own for blocking file reads, bridged to async with cancellation. Internal.
   - `SHA256Hex`: hashes of bytes and files, normalizing, finding a file in a checksums file (a bare hash only
     from "<name>.sha256" when the checksums file's name is given).
   - `GitHubRelease`: `latest`, `release(tag:)`, `latest(at:)` (Gitea and Forgejo too), `all`, `checksum(for:)`.
+  - `GitHubAPI`, `GitHubCommit`, `GitHubTree`: latest branch/default commit and git tree lookups.
   - `ReleaseVersion`: compares tags as semantic versions.
 - `Tests/DownloadKitTests/` Swift Testing. `Stub` is a URLProtocol server keyed by an "X-Stub" header, so tests
   run side by side with no network.

@@ -1,5 +1,14 @@
 # Fix log
 
+## 2026-12-22 Segmented 206 validation, range bounds/capping, concurrent parts, symlinks, checksum spaces, redirects, pagination, and version compare
+
+- **Segmented 206 `Content-Range`**: `SegmentTransfer` now requires `Content-Range` on every `206` with `range.first == start` and `range.total == total`, falling back cleanly to single-stream download if omitted or mismatched (preventing silent file splicing when a file changes without a validator). `ftruncate` maps only `ENOSPC`/`EDQUOT` to `.fileWriteOutOfSpace` and surfaces the real `POSIXError` otherwise.
+- **`Download.range` safety**: Creates missing parent directories, validates `offset >= 0`, `length >= 0`, and overflow on `offset + length - 1` (throwing `.invalidRange`), and caps `Transfer.didReceive` to `length` on oversized `206` responses.
+- **Concurrent `.part` files, broken symlinks, and `cleanName`**: Non-kept downloads use `.part-<UUID>` so concurrent downloads never collide; `moveIntoPlace` checks `lstat` for symlinks (including broken ones) and uses atomic `rename`; `cleanName` strips NUL bytes and leading dots.
+- **`SHA256Hex.find` with spaces**: Removed the `parts.last` fallback so `"App.dmg"` never matches `<hash>  My App.dmg`.
+- **Origin port normalization & rate-limit retry**: `Redirects` normalizes default ports (`https`→443, `http`→80) when comparing origins, and `Retrying.wait` falls back to `policy.wait` (with ±25% jitter) when `rateLimited(until: nil)`.
+- **`GitHubRelease` & `ReleaseVersion`**: `GitHubRelease.all` honors `Link` `rel="next"` headers (so Gitea/Forgejo 50-item caps don't truncate), matches sidecar checksums case-insensitively, and encodes `owner`/`repo` via `appending(component:)`; `ReleaseVersion.compare` preserves non-numeric core suffixes (`"1.2a" != "1.0"`) and compares numeric runs inside prerelease identifiers numerically (`"rc2" < "rc10"`).
+
 ## 2026-12-21 Kept part file already at 100% was wiped on 416
 
 Symptom: With `keepsPartialFile: true`, a part file that already held every byte sent `Range: bytes=<total>-`, received `416 Content-Range: bytes */<total>`, and threw `Restart`, deleting the part file and re-downloading from zero.

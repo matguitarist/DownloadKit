@@ -47,6 +47,17 @@ public enum DownloadError: Error, Equatable, Sendable {
     case rangesNotSupported(URL)
     /// The answer wasn't HTTP, or wasn't what the API sends.
     case badResponse(URL)
+    /// The response body exceeded the caller's `maxBytes` limit.
+    case responseTooLarge(limit: Int, url: URL)
+    /// The requested byte range is negative or overflows 64-bit offsets.
+    case invalidRange(offset: Int64, length: Int64)
+}
+
+/// Result of a conditional GET (`Download.dataIfModified`): either `304 Not Modified` or a new body with its
+/// `ETag` and `Last-Modified` validators.
+public enum ConditionalResponse: Sendable, Equatable {
+    case notModified
+    case modified(Data, etag: String?, lastModified: String?)
 }
 
 extension DownloadError: LocalizedError {
@@ -70,6 +81,8 @@ extension DownloadError: LocalizedError {
         case .invalidChecksum: "The expected checksum isn't a SHA-256."
         case .rangesNotSupported(let url): "\(url.host() ?? "The server") doesn't support resumable downloads."
         case .badResponse: "The server's answer couldn't be read."
+        case .responseTooLarge(let limit, _): "The server's response exceeded the \(limit)-byte limit."
+        case .invalidRange(let offset, let length): "The requested byte range (offset \(offset), length \(length)) is invalid."
         }
     }
 
@@ -109,9 +122,17 @@ public struct RetryPolicy: Sendable, Equatable {
     /// One try.
     public static let none = RetryPolicy(attempts: 1)
 
-    func wait(after attempt: Int) -> Duration {
-        let factor = 1 << min(attempt - 1, 20)
+    func baseWait(after attempt: Int) -> Duration {
+        let factor = 1 << min(max(attempt - 1, 0), 20)
         return min(delay * factor, maxDelay)
+    }
+
+    func wait(after attempt: Int) -> Duration {
+        let base = baseWait(after: attempt)
+        guard base > .zero else { return .zero }
+        let seconds = Double(base.components.seconds) + Double(base.components.attoseconds) * 1e-18
+        let jittered = seconds * Double.random(in: 0.75...1.25)
+        return min(Duration.milliseconds(Int64((jittered * 1000).rounded())), maxDelay)
     }
 }
 

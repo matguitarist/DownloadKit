@@ -93,7 +93,7 @@ public enum SHA256Hex {
             let parts = line.split(whereSeparator: \.isWhitespace)
             guard parts.count >= 2, let hash = normalized(String(parts[0])) else { continue }
             let rest = line.dropFirst(parts[0].count)
-            if names(String(rest)) || names(String(parts[parts.count - 1])) { return hash }
+            if names(String(rest)) { return hash }
         }
         if lines.count == 1, !lines[0].contains(where: \.isWhitespace), let checksumsFile, isSidecar(checksumsFile, of: fileName) {
             return normalized(lines[0])
