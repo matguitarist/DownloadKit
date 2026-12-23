@@ -20,7 +20,7 @@ macOS 14 or iOS 17 or later. No dependencies.
 SwiftPM (`Package.swift`):
 
 ```swift
-.package(url: "https://github.com/matguitarist/DownloadKit", from: "0.4.0"),
+.package(url: "https://github.com/matguitarist/DownloadKit", from: "0.5.0"),
 // in the target:
 .product(name: "DownloadKit", package: "DownloadKit"),
 ```
